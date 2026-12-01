@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:faro/src/data_collection_policy.dart';
 import 'package:faro/src/faro.dart';
 import 'package:faro/src/transport/delivery_result.dart';
@@ -319,6 +322,43 @@ void main() {
         await buildTransport().send(payload());
 
         expect(captured, isEmpty);
+      });
+    });
+
+    group('timeout:', () {
+      test('closes the connection of a timed-out request', () async {
+        // Accepts the connection and reads the request, but never responds.
+        final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(server.close);
+        final connectionClosed = Completer<void>();
+        server.listen((socket) {
+          socket.listen(
+            (_) {},
+            onDone: () {
+              if (!connectionClosed.isCompleted) connectionClosed.complete();
+              socket.destroy();
+            },
+            onError: (Object _) {
+              if (!connectionClosed.isCompleted) connectionClosed.complete();
+            },
+          );
+        });
+        final transport = FaroTransport(
+          collectorUrl: 'http://127.0.0.1:${server.port}/collect',
+          apiKey: 'test-key',
+          sessionIdResolver: () => 'session-id',
+        );
+
+        final result = await transport.sendWithResult(
+          payload(),
+          timeout: const Duration(milliseconds: 200),
+        );
+
+        expect(result.status, DeliveryStatus.retryableFailure);
+        await expectLater(
+          connectionClosed.future.timeout(const Duration(seconds: 5)),
+          completes,
+        );
       });
     });
   });
