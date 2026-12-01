@@ -50,7 +50,7 @@ class FaroTransport extends BaseTransport {
   final Map<String, String>? headers;
 
   /// Optional HTTP client seam for tests. When null, the top-level
-  /// [http.post] is used so production behavior is unchanged.
+  /// [http.post] is used, or a per-request client when a timeout applies.
   final http.Client? _httpClient;
 
   /// Connects receiver invalidation responses to the SDK session manager.
@@ -144,16 +144,15 @@ class FaroTransport extends BaseTransport {
       // Custom headers may override the resolver value using different casing.
       final sentSessionId = _headerValue(headers, _sessionIdHeader);
 
-      final post = _httpClient?.post ?? http.post;
       var attempted = false;
       final response = await _taskBuffer?.add(() {
         attempted = true;
-        final request = post(
+        return _post(
           Uri.parse(collectorUrl),
           headers: headers,
           body: encodedPayload,
+          timeout: timeout,
         );
-        return timeout == null ? request : request.timeout(timeout);
       });
 
       if (response != null && response.statusCode ~/ 100 != 2) {
@@ -189,6 +188,34 @@ class FaroTransport extends BaseTransport {
       log('Error sending payload (${error.runtimeType}).');
       return const DeliveryResult(DeliveryStatus.retryableFailure);
     }
+  }
+
+  /// Posts [body] to [url].
+  ///
+  /// `Future.timeout` stops waiting but does not cancel the request, and the
+  /// top-level [http.post] closes its client only when the response arrives.
+  /// So a request with a [timeout] gets its own client, closed when the
+  /// attempt ends, which also drops the connection of a timed-out request.
+  /// An injected client is owned by the caller and is never closed here.
+  Future<http.Response> _post(
+    Uri url, {
+    required Map<String, String> headers,
+    required String body,
+    Duration? timeout,
+  }) {
+    final injected = _httpClient;
+    if (injected != null) {
+      final request = injected.post(url, headers: headers, body: body);
+      return timeout == null ? request : request.timeout(timeout);
+    }
+    if (timeout == null) {
+      return http.post(url, headers: headers, body: body);
+    }
+    final client = http.Client();
+    return client
+        .post(url, headers: headers, body: body)
+        .timeout(timeout)
+        .whenComplete(client.close);
   }
 
   static String? _headerValue(Map<String, String> headers, String name) {

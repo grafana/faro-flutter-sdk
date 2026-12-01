@@ -2112,8 +2112,9 @@ not wait for HTTP delivery. Mobile timers cannot run while the process is
 killed and may be suspended in the background; startup and foregrounding
 resume work.
 
-Each outbox attempt times out after 30 seconds. All storage limits must be
-positive; `init` throws an `ArgumentError` otherwise.
+Each outbox attempt times out after 30 seconds, and its connection is closed
+then, so a collector that never answers does not leave connections open. All
+storage limits must be positive; `init` throws an `ArgumentError` otherwise.
 
 **Retention is bounded by default:** 1,000 batches, 10 MiB of encoded batch
 files including their envelopes, and three days of age. Limits are enforced when
