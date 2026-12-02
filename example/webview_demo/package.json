@@ -28,5 +28,8 @@
     "eslint-plugin-react-refresh": "0.5.8",
     "globals": "17.14.0",
     "vite": "8.4.0"
+  },
+  "resolutions": {
+    "node-gyp/tar": "^8.0.2"
   }
 }
