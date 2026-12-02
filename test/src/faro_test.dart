@@ -764,7 +764,12 @@ void main() {
           );
           expect(payload['meta']['network'], {'connection_type': 'cell'});
 
-          await pumpEventQueue();
+          // The store is a real file, so the write can outlast
+          // pumpEventQueue().
+          for (var attempt = 0; attempt < 100; attempt++) {
+            if ((await storedSeededSession()).dynamicDeviceState == null) break;
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
           expect((await storedSeededSession()).dynamicDeviceState, isNull);
         });
 
