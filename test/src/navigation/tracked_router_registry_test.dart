@@ -44,10 +44,36 @@ void main() {
       expect(view.endPendingChange(), PendingRouterChange.coversPagelessRoute);
     });
 
-    test('claim and cover are ignored without a pending change', () {
-      view.claimPendingChange();
+    test('cover is ignored without a pending change', () {
       view.pendingChangeCoversPagelessRoute();
       expect(view.hasPendingChange, isFalse);
+      view.beginPendingChange();
+      expect(view.endPendingChange(), PendingRouterChange.unclaimed);
+    });
+
+    testWidgets('a claim before the change starts carries over to it', (
+      tester,
+    ) async {
+      // go_router 18 pops the Navigator before it notifies the tracker.
+      view.claimPendingChange();
+      expect(view.hasPendingChange, isFalse);
+      view.beginPendingChange();
+      expect(view.endPendingChange(), PendingRouterChange.claimed);
+    });
+
+    testWidgets('an early claim expires at the end of the frame', (
+      tester,
+    ) async {
+      view.claimPendingChange();
+      await tester.pump();
+      view.beginPendingChange();
+      expect(view.endPendingChange(), PendingRouterChange.unclaimed);
+    });
+
+    testWidgets('an early claim applies to one change only', (tester) async {
+      view.claimPendingChange();
+      view.beginPendingChange();
+      view.endPendingChange();
       view.beginPendingChange();
       expect(view.endPendingChange(), PendingRouterChange.unclaimed);
     });
