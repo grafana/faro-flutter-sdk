@@ -146,7 +146,7 @@ jobs:
           url="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
           # Text between "## [<version>]" and the next "## [" heading.
           notes=$(awk -v v="$version" 'index($0, "## [" v "]") == 1 { found = 1; next } found && /^## \[/ { exit } found' CHANGELOG.md \
-            | .github/scripts/release-notes-to-slack.sh "$url")
+            | perl .github/scripts/release-notes-to-slack.pl "$url")
           if [ -z "$notes" ]; then
             notes="No changelog entry found. See <${url}|the release>."
           fi
