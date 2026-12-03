@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/slack-notify-test.yml
+      - .github/scripts/release-notes-to-slack.sh
 
 jobs:
   test-notify-slack:
