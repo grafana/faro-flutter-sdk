@@ -1,4 +1,5 @@
 import 'package:dartypod/dartypod.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 /// View state that a `FaroRouterTracker` shares with navigation observers.
@@ -28,6 +29,7 @@ class TrackedRouterView {
   String? visibleView;
 
   _PendingState _pending = _PendingState.none;
+  bool _hasEarlyClaim = false;
   final Set<Route<dynamic>> _openPagelessRoutes = Set.identity();
 
   /// Whether a pageless route is open on a Navigator under this router.
@@ -58,7 +60,8 @@ class TrackedRouterView {
   /// [pendingChangeCoversPagelessRoute] makes the tracker record it.
   bool beginPendingChange() {
     if (hasPendingChange) return false;
-    _pending = _PendingState.waiting;
+    _pending = _hasEarlyClaim ? _PendingState.claimed : _PendingState.waiting;
+    _hasEarlyClaim = false;
     return true;
   }
 
@@ -66,8 +69,20 @@ class TrackedRouterView {
   ///
   /// The tracker then updates [routerView] without recording an event,
   /// because the observer already recorded the view that is visible.
+  ///
+  /// Some routers pop the Navigator before they notify the tracker, for
+  /// example go_router 18. Then no change is pending yet, so the claim waits
+  /// for a change that starts before the end of the frame.
   void claimPendingChange() {
-    if (hasPendingChange) _pending = _PendingState.claimed;
+    if (hasPendingChange) {
+      _pending = _PendingState.claimed;
+      return;
+    }
+    if (_hasEarlyClaim) return;
+    _hasEarlyClaim = true;
+    SchedulerBinding.instance
+      ..addPostFrameCallback((_) => _hasEarlyClaim = false)
+      ..ensureVisualUpdate();
   }
 
   /// Reports that the pending change put a router page over a pageless

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Apps on go_router 18 no longer send an extra `view_changed` event** when
+  a router pop reveals a dialog or a `Navigator.push` route. go_router 18
+  pops the Navigator before it notifies `FaroRouterTracker`, so the tracker
+  also reported the router page below as visible
+  ([#406](https://github.com/grafana/faro-flutter-sdk/pull/406)).
+
 ## [0.19.0] - 2026-12-02
 
 ### Added
