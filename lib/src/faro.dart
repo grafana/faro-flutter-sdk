@@ -45,7 +45,7 @@ import 'package:faro/src/user_actions/user_action_ui_activity_monitor.dart';
 import 'package:faro/src/user_actions/user_actions_service.dart';
 import 'package:faro/src/util/constants.dart';
 import 'package:faro/src/util/timestamp_extension.dart';
-import 'package:flutter/cupertino.dart';
+import 'package:flutter/widgets.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 Timer? timer;

@@ -1,4 +1,5 @@
 import 'package:faro/faro.dart' show FaroNavigationObserver, FaroRouterTracker;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 

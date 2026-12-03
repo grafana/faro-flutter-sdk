@@ -1,5 +1,6 @@
 import 'package:faro/faro.dart';
 import 'package:faro_example/features/user_settings/user_settings_service.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 /// Landing page that groups the example app into dedicated demo areas.

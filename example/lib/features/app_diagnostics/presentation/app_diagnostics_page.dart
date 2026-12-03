@@ -1,5 +1,6 @@
 import 'package:faro_example/features/app_diagnostics/presentation/app_diagnostics_page_view_model.dart';
 import 'package:faro_example/shared/presentation/widgets/demo_log_section.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 

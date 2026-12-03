@@ -1,4 +1,5 @@
 import 'package:faro_example/shared/models/demo_log_entry.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 /// Reusable log view for example pages.
