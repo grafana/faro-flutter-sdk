@@ -10,6 +10,8 @@ jobs:
     name: Publish to pub.dev
     environment: pub.dev
     runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.published.outputs.done }}
     permissions:
       id-token: write # pub.dev OIDC + Sigstore signing for attest-build-provenance
       attestations: write # publish to GitHub attestations API
@@ -62,6 +64,11 @@ jobs:
 
       - name: Publish to pub.dev
         run: dart pub publish -f
+
+      # Lets notify-slack run even if the later archive fetch or attestation fails.
+      - name: Record publication
+        id: published
+        run: echo "done=true" >> "$GITHUB_OUTPUT"
 
       # `dart pub publish` builds the archive in memory and uploads it; there
       # is no stable local path we can attest. After pub.dev has processed
@@ -123,6 +130,7 @@ jobs:
     name: Announce release in Slack
     runs-on: ubuntu-latest
     needs: publish
+    if: ${{ always() && needs.publish.outputs.published == 'true' }}
     timeout-minutes: 10
     permissions:
       id-token: write # Vault login (OIDC) for the Slack bot token
@@ -155,14 +163,22 @@ jobs:
             text: "Faro Flutter SDK \($tag) released",
             blocks: [
               {type: "section", text: {type: "mrkdwn", text: ":faro-1: *Faro Flutter SDK released* :faro-1:"}},
-              {type: "section", text: {type: "mrkdwn", text: "*<\($url)|\($tag)>*\n\($notes)"}}
+              {type: "section", text: {type: "mrkdwn", text: "*<\($url)|\($tag)>*\n\($notes)", verbatim: true}}
             ]
           }')
           echo "payload=${payload}" >> "$GITHUB_OUTPUT"
 
       - name: Send Slack message
+        id: slack
         uses: grafana/shared-workflows/actions/send-slack-message@551bc8d50017d3e95d5da3f8a4826e733a208dc0 # send-slack-message/v3.0.2
         with:
           method: chat.postMessage
           payload-templated: false
           payload: ${{ steps.payload.outputs.payload }}
+
+      # The shared action logs Slack API errors (bot not in channel, bad blocks) without failing.
+      - name: Fail if Slack did not accept the message
+        if: steps.slack.outputs.ts == ''
+        run: |
+          echo "::error::Slack returned no message timestamp; the announcement was not posted"
+          exit 1

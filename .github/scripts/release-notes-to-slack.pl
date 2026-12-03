@@ -25,6 +25,7 @@ sub escape_slack {
 
 my @lines;
 my $in_fence = 0;
+my $seen_text = 0;
 while (my $line = <STDIN>) {
   $line =~ s/\r?\n\z//;
 
@@ -37,7 +38,10 @@ while (my $line = <STDIN>) {
     push @lines, escape_slack($line);
     next;
   }
-  next if $line =~ /^#{1,2} /;    # release title: the caller prints its own
+  # The first line may be the release title; the caller prints its own.
+  my $first = !$seen_text && $line =~ /\S/;
+  $seen_text = 1 if $first;
+  next if $first && $line =~ /^#{1,2} /;
 
   # Park inline code behind placeholders so later rules cannot touch it.
   my @code;
@@ -45,7 +49,7 @@ while (my $line = <STDIN>) {
 
   $line = escape_slack($line);
   $line =~ s/\*\*(.+?)\*\*/\x01$1\x02/g;
-  $line =~ s/^### (.*)$/*$1*/;
+  $line =~ s/^#{1,6} (.*)$/*$1*/;
   $line =~ s/^(\s*)[*-] /$1• /;
   $line =~ s/[\x01\x02]/*/g;
   $line =~ s/\*\*/*/g;    # bold that spans lines leaves a lone pair behind
@@ -65,10 +69,12 @@ $text =~ s/\s+\z//;
 
 if (length($text) > $max_chars) {
   $text = substr($text, 0, $max_chars);
-  $text =~ s/\n[^\n]*\z//;    # cut at a line boundary
+  # Cut at a line boundary. One oversized line has none: drop it, keep the link.
+  $text =~ s/\n[^\n]*\z// or $text = '';
   my $fences = () = $text =~ /^```$/mg;
   $text .= "\n```" if $fences % 2;    # close a code block the cut left open
-  $text .= "\n\n_…truncated. See <$release_url|the full release>._";
+  my $footer = "_…truncated. See <$release_url|the full release>._";
+  $text = $text eq '' ? $footer : "$text\n\n$footer";
 }
 
 print "$text\n";
