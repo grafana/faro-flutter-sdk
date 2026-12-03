@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-02
+
 ### Added
 
 - **Beta support for Flutter web.** `Faro().runApp` now initializes in the
@@ -32,8 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Payloads include battery, power, thermal and network state**, in
   `meta.device` and the new `meta.network`. Each signal carries the value
-  current when it was captured, and a crash sent on the next launch carries
-  none of them. Android also sends the carrier name. See the Reference docs
+  current when it was captured. Android also sends the carrier name. See the Reference docs
   for details
   ([#372](https://github.com/grafana/faro-flutter-sdk/issues/372)).
 
@@ -49,6 +50,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for details
   ([#389](https://github.com/grafana/faro-flutter-sdk/issues/389)).
 
+- **A crash recovered on the next launch carries the last known battery,
+  power, thermal and network state of the crashed session.** They are the last
+  values the SDK stored, up to 30 seconds behind the crash, not the values at
+  the moment of the crash. The values of the relaunch are never used. They
+  are stored with the session record, so they follow the session persistence
+  setting. See the Reference docs for details
+  ([#387](https://github.com/grafana/faro-flutter-sdk/issues/387)).
+
 ### Changed
 
 - **Apps that combine the tracker with observers stop getting duplicate view
@@ -59,12 +68,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pages without the router noticing. See the Reference docs for details
   ([#394](https://github.com/grafana/faro-flutter-sdk/issues/394)).
 
+- **BREAKING: app CPU and memory are sent as `app.cpu_usage` and `app.memory`
+  events instead of `app_cpu_usage` and `app_memory` measurements.** CPU is
+  now the process's share of available CPU time per window, 0 to 100, on both
+  platforms; iOS previously reported device-wide counters. Memory is in MB
+  instead of KiB, and iOS reads `phys_footprint`. **Both are sampled only
+  while the app is visible.** Queries and dashboards on the old measurements
+  stop matching new data. See the Reference docs for details
+  ([#262](https://github.com/grafana/faro-flutter-sdk/issues/262)).
+
+- **Apps on default settings no longer send `app_frames_rate` or
+  `app_frozen_frame`.** Android used to sample frames on start and on each
+  return to the foreground whatever `refreshRateVitals` was set to. It now
+  samples only when the option is on, and it is off by default. Set
+  `refreshRateVitals: true` to keep them
+  ([#411](https://github.com/grafana/faro-flutter-sdk/pull/411)).
+
 - **Requires `dartastic_opentelemetry` 0.12.** The dependency is now
   `^0.12.0` instead of `^0.11.0`. Apps that pin `dartastic_opentelemetry`
   0.11 must upgrade it
   ([#383](https://github.com/grafana/faro-flutter-sdk/pull/383)).
 
 ### Removed
+
+- **`getCpuUsage`, `getMemoryUsage`, `getRefreshRate` and `initRefreshRate`
+  are removed from `Faro().nativeChannel`**, so apps that call them no longer
+  compile. For raw CPU and memory counters use `getProcessVitals`; for the
+  Android frame sampler use `initFrameMonitoring`. Refresh rate has no
+  replacement
+  ([#262](https://github.com/grafana/faro-flutter-sdk/issues/262)).
+
+- **The SDK no longer sends `app_refresh_rate` measurements**, and iOS no
+  longer runs a display link for them. `refreshRateVitals` keeps its name but
+  has no effect on iOS; on Android it still turns slow and frozen frame
+  sampling on and off
+  ([#262](https://github.com/grafana/faro-flutter-sdk/issues/262)).
 
 - **iOS no longer sends `meta.device.type`.** It was `tablet` for an iPad and
   `mobile` for any other device. Android never sent it. **Filters and
@@ -78,11 +116,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Android keeps sampling slow and frozen frames while the app is in the
+  foreground when `refreshRateVitals` is on.** Sampling used to stop after the
+  first window. A short window now reopens every `fetchVitalsInterval`, never
+  in the background or in a headless engine. **The first frame of each window
+  no longer counts as a false slow frame**
+  ([#411](https://github.com/grafana/faro-flutter-sdk/pull/411)).
+
 - **Taps after cold-start deep links no longer produce layout errors.**
   Interaction tracking skips detached or unlaid-out render objects and
   continues past unavailable geometry without interrupting the app's tap
   callbacks
   ([#345](https://github.com/grafana/faro-flutter-sdk/issues/345)).
+
+- **A crash recovered on the next launch carries the app, OS, device and SDK
+  metadata of the crashed session.** It used the metadata of the relaunch, so
+  after an app or OS update the crash showed the new version. A session saved
+  by an earlier SDK version has no stored metadata, so its crash still uses
+  the relaunch values once. See the Reference docs for details
+  ([#387](https://github.com/grafana/faro-flutter-sdk/issues/387)).
 
 ## [0.18.0] - 2026-10-28
 

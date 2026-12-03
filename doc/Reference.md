@@ -208,8 +208,9 @@ How the SDK keeps them current:
 - The native listeners start on the first read, which is `Faro.init`, not when
   the app starts. They stop when the last Flutter engine that uses them
   detaches. A group that is off never starts its listeners.
-- A crash sent on the next launch carries none of them. The values of the
-  relaunch would not describe the crash.
+- A crash sent on the next launch carries the last known values of the
+  crashed session, never the values of the relaunch. See
+  [Recovered crashes](#recovered-crashes).
 
 Android thermal state maps `NONE`, `LIGHT` and `MODERATE` to `nominal`, `fair`
 and `serious`, and `SEVERE` and above to `critical`. Android reads the carrier
@@ -290,7 +291,9 @@ In Grafana Cloud Frontend Observability, these appear as `sdk_name` and `sdk_ver
 
 ### Mobile Vitals
 
-CPU usage and memory usage monitoring are **enabled by default**. ANR detection and refresh rate tracking are disabled by default. The interval for how often the vitals are sent defaults to 30 seconds.
+App CPU and memory are **enabled by default**. ANR detection and Android
+frame sampling (`refreshRateVitals`) are disabled by default. CPU and memory
+are sampled in windows of `fetchVitalsInterval`, 30 seconds by default.
 
 ```dart
 Faro().runApp(
@@ -299,13 +302,105 @@ Faro().runApp(
     cpuUsageVitals: true,          // default: true
     memoryUsageVitals: true,       // default: true
     anrTracking: false,            // default: false
-    refreshRateVitals: false,      // default: false
+    refreshRateVitals: false,      // default: false (Android frames only)
     fetchVitalsInterval: const Duration(seconds: 30),  // default: 30 seconds
     // ...
   ),
   appRunner: () => runApp(const MyApp()),
 );
 ```
+
+#### App CPU and memory
+
+While your app is on screen, the SDK sends two events every
+`fetchVitalsInterval` (30 seconds by default):
+
+- **`app.cpu_usage`**: how busy your app kept the device's CPU during the
+  last interval, from `0` to `100` percent. `100` means your app used every
+  core the whole time. One fully busy thread on an eight-core phone shows as
+  `12.5`, and an idle app shows as `0`.
+- **`app.memory`**: how much physical memory your app uses right now, in MB.
+
+Both cover your app only, never the whole device. Android and iOS measure
+memory differently, so compare memory within one platform.
+
+> [!IMPORTANT]
+> Older SDK versions sent `app_cpu_usage` and `app_memory` measurements, which
+> are no longer sent.
+
+**When samples are sent**
+
+- Only while the app is visible. Nothing is collected in the background.
+- When the app is hidden before an interval ends, that interval is dropped,
+  so short visits send no CPU sample.
+- Memory is also read 2 seconds after the app starts or comes back to the
+  foreground, so short visits still get a memory sample.
+- If an interval ran far longer than expected, for example because the
+  device was suspended or the app was blocked, its CPU sample is dropped
+  instead of reporting a misleading value. The memory read at its end is
+  still sent. A failed read sends nothing rather than `0`.
+
+Reads run on a background thread, so they never block your UI.
+
+**Example payload**
+
+```json
+[
+  {
+    "name": "app.cpu_usage",
+    "timestamp": "2026-11-17T12:00:30.000Z",
+    "attributes": {
+      "value": "7.81",
+      "unit": "percent",
+      "cpu.logical_count": "8",
+      "window_ms": "30004",
+      "cpu.basis": "process_utilization"
+    }
+  },
+  {
+    "name": "app.memory",
+    "timestamp": "2026-11-17T12:00:30.000Z",
+    "attributes": { "value": "212.4", "unit": "MB", "memory.basis": "rss" }
+  }
+]
+```
+
+- `cpu.logical_count` is the number of CPU cores the value is divided by,
+  and `window_ms` is the length of the interval.
+- `memory.basis` says which platform measure was used: `rss` on Android,
+  `phys_footprint` on iOS.
+- The timestamp is when the reading was taken. The events count as passive
+  session activity, so they never keep a session alive on their own.
+
+<details>
+<summary>How the values are measured</summary>
+
+CPU is `100 × CPU time used ÷ (interval length × CPU cores)`, measured over
+one interval. It matches OpenTelemetry's `process.cpu.utilization`, as a
+percentage. Values below 0 or above 100 are dropped, never clamped.
+
+| | Android | iOS |
+| --- | --- | --- |
+| CPU time | `utime` + `stime` from `/proc/self/stat` (`Process.getElapsedCpuTime()` on API 19–20) | `getrusage(RUSAGE_SELF)` |
+| Clock | `SystemClock.elapsedRealtimeNanos()` | `CLOCK_UPTIME_RAW` |
+| CPU cores | `Runtime.availableProcessors()` | `ProcessInfo.activeProcessorCount` |
+| Memory | `VmRSS` from `/proc/self/status` | `phys_footprint` from `task_info` |
+
+Memory uses 1 MB = 1,048,576 bytes. An interval counts as too long, and sends
+no CPU sample, when it exceeds twice `fetchVitalsInterval`. A read that does not answer within
+`fetchVitalsInterval`, at most 10 seconds, counts as failed.
+
+</details>
+
+#### Refresh rate and frames
+
+The SDK does not collect a refresh rate. Frame sampling is off by default.
+With `refreshRateVitals: true`, Android samples a few frames when the app
+starts, each time it returns to the foreground, and every
+`fetchVitalsInterval` while it stays in the foreground. It reports slow and
+frozen frames as `app_frames_rate` (`slow_frames`) and `app_frozen_frame`
+(`frozen_frames`) measurements. iOS does not sample frames, and the option has
+no effect there.
 
 ### Cold/Warm Start
 
@@ -315,15 +410,26 @@ App startup times are automatically captured and sent as `app_startup` measureme
 | ------------------ | --------------------------------------------------------------- |
 | `appStartDuration` | Milliseconds the start took                                       |
 | `coldStart`        | `1` for a cold start, `0` for a warm start                        |
-| `prewarmed`        | `1` when iOS prewarmed the process, `0` otherwise (always `0` on Android) |
+| `prewarmed`        | `1` when iOS prewarming was detected, `0` otherwise (always `0` on Android) |
 
-A **cold start** is measured from process start until the first frame is
-rasterized. An app that calls `Faro.init` after that frame is measured up to
-`init` instead, since by then the frame has already passed unobserved.
-A **warm start** is measured from the app returning to the
-foreground until the next frame, and is only reported when the app had actually
-been backgrounded. A launch reports a cold start alone, and a momentary loss of
-focus such as a notification banner reports nothing.
+For a **cold start**, the SDK requests the native duration after Flutter reports
+that the first frame has been rasterized. The interval normally starts at
+process creation; detected iOS prewarming uses the anchor described below.
+It ends when native code reads the clock, not at an exact frame timestamp.
+If `Faro.init` runs after the first frame, the measurement includes that delay.
+A **warm start** begins in Flutter's `resumed` handler and ends in a post-frame
+callback. It is only reported when the app had actually been backgrounded.
+A launch reports a cold start alone, and a momentary loss of focus such as a
+notification banner reports nothing.
+
+These callbacks do not confirm that the frame reached the display or that the
+app is ready for interaction. Cold starts wait for
+[`waitUntilFirstFrameRasterized`](https://api.flutter.dev/flutter/widgets/WidgetsBinding/waitUntilFirstFrameRasterized.html);
+warm starts end in an
+[`addPostFrameCallback`](https://api.flutter.dev/flutter/scheduler/SchedulerBinding/addPostFrameCallback.html).
+The latter marks the end of a framework frame, not rasterization or presentation.
+The delay from rendering to display varies; these callbacks do not establish a
+fixed one-frame error bound.
 
 #### Which cold starts are reported
 
@@ -346,25 +452,25 @@ How much of that the SDK can rule out differs by platform:
   exposes no process start time.
 - **iOS**: a background launch cannot be told apart from a user-initiated one,
   so every launch with a usable anchor is reported. Prewarmed launches are
-  re-based onto a monotonic anchor taken when the SDK loads, so they measure
-  the launch rather than the idle time before it, and are flagged with
-  `prewarmed`. Beyond that re-basing, the 60-second cap below is the only
-  guard on iOS.
+  flagged with `prewarmed` when detected and measured from a monotonic anchor
+  taken during the first plugin registration. This can exclude time before
+  registration, but not elapsed uptime during a prewarm pause after it; see the
+  limitation below. Beyond that, the 60-second cap below is the only guard on iOS.
 
 As a final guard, any cold start longer than 60 seconds is discarded on both
 platforms. This is the same bound commonly used across mobile RUM tooling, so
 the metric stays comparable with what you may collect elsewhere.
 
-> **Known limitation — prewarmed launches on iOS undercount.** The anchor above
-> is taken during plugin registration, which runs inside
-> `application(_:didFinishLaunchingWithOptions:)`. Apple documents prewarming as
-> stopping before that point, but on apps adopting the `UIScene` lifecycle —
-> which Flutter's iOS template does — iOS may run it during the prewarm itself.
-> The anchor is then set long before the user taps, and because the uptime clock
-> keeps running the measured duration includes the idle gap. A long prewarm
-> trips the 60 second guard and is dropped, so treat `prewarmed=1` as a lower
-> bound on volume; a short one is reported with the idle gap included, so treat
-> `prewarmed=1` durations as an upper bound on the real launch time.
+> **Known limitation — iOS prewarming can still skew startup timings.** The
+> anchor above is taken during the first plugin registration, whose timing
+> depends on the host app.
+> Detection also depends on `ActivePrewarm` still being set at that point. If
+> registration happens before a prewarm pause, elapsed uptime during that pause
+> is included in the measurement. Values over 60 seconds are dropped; shorter
+> pauses can inflate reported durations. Do not assume prewarmed samples exclude
+> all idle time or that the flag identifies every prewarmed launch.
+> An undetected prewarm is measured from process creation instead. This can
+> report idle time with `prewarmed=0` or exceed the cap and be dropped.
 
 > **Known limitation — split screen.** The importance sample reads
 > `IMPORTANCE_FOREGROUND`. A launch into a split-screen or multi-window slot can
@@ -552,11 +658,14 @@ await Faro().resetSession();
 **Cold starts and persistence.** Faro stores a minimal versioned session record
 by default. A process start always creates a new session ID. When the prior ID
 is available, the new session links it through `previousSession`; Faro never
-resumes the same live session across a process start. The record contains only
-the current and previous IDs, start and last-activity timestamps, the sampling
-decision, and its schema version. Disable this behavior with
-`persistSession: false`; disabling it also clears the record owned by that
-process.
+resumes the same live session across a process start. The record contains the
+current and previous IDs, start and last-activity timestamps, the sampling
+decision, and its schema version. It also holds the metadata and last known
+device values that a [recovered crash](#recovered-crashes) carries: the
+`app`, `os`, `device` and `sdk` meta, and the battery, power, thermal, network
+and carrier values. Faro does not store these while data collection is
+disabled. Disable this behavior with `persistSession: false`; disabling it
+also clears the record owned by that process.
 
 Each Android process and iOS app or extension keeps its own session chain.
 Only the owning root Flutter isolate persists state, so secondary engines and
@@ -579,6 +688,8 @@ detection is unavailable or insufficient. Overrides apply only to the root
 isolate and are not checked against the native signal, so configure each
 entrypoint separately. Reusing either override for an engine with the opposite
 role would mislabel that engine.
+
+<a id="recovered-crashes"></a>
 
 **Recovered crashes.** When crash reporting and session persistence are
 enabled, Android and iOS native crashes recovered on the next launch retain
@@ -610,6 +721,26 @@ acceptance. Custom transports must complete with an error when they cannot
 accept or durably queue the payload; hiding that failure can cause the SDK to
 purge the retained native report. A pending iOS report is discarded without
 being sent when data collection was disabled at launch.
+
+A recovered crash also carries the battery, power, thermal and network fields
+of [Dynamic Device and Network State](#dynamic-device-and-network-state). They
+are the **last known values** of the crashed session, not the values at the
+moment of the crash. The SDK stores them in the session record when a value
+changes, at most once every 30 seconds, so they can be up to 30 seconds
+behind. Values do not expire, because a listener-fed value stays true until its
+next change. The SDK sends them with the crash of that session only, and
+deletes them once the crash is sent or the session record is dropped. A group
+that is off in `dynamicDeviceState` is never stored or sent. Nothing is stored
+while data collection is disabled. A crash with no stored values, or values
+the SDK cannot read, still goes out without the fields. Because the values
+live in the session record, they need `persistSession`.
+
+A recovered crash also carries the `meta.app`, `meta.os`, `meta.device` and
+`meta.sdk` fields of the crashed session, so an app or OS update since then
+does not relabel it. The SDK stores them in the session record when the session
+starts. A session saved by an earlier SDK version has none, so its crash uses
+the values of the relaunch. `meta.user`, `meta.view` and `meta.page` are never
+stored or sent with a recovered crash.
 
 If persistence is active but a recovered crash cannot be matched to a
 persisted session, the SDK discards that crash rather than attributing it to
