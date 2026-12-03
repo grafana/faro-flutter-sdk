@@ -2,7 +2,12 @@ import 'package:faro/src/core/pod.dart';
 import 'package:faro/src/faro.dart';
 import 'package:faro/src/session/session_activity_kind.dart';
 import 'package:faro/src/session/session_manager.dart';
+// Flutter 3.47 deprecates these in favour of the material_ui and cupertino_ui
+// packages, which need Flutter 3.47+ and define their own widget classes. The
+// SDK supports Flutter 3.32+, so it keeps detecting Flutter's own types.
+// ignore: deprecated_member_use
 import 'package:flutter/cupertino.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 

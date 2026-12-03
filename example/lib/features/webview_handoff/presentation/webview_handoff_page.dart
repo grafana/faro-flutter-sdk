@@ -1,5 +1,6 @@
 import 'package:faro_example/features/webview_handoff/presentation/webview_handoff_page_view_model.dart';
 import 'package:faro_example/features/webview_handoff/presentation/webview_handoff_webview_page.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 

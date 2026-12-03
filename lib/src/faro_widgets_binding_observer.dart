@@ -4,7 +4,7 @@ import 'package:faro/src/faro.dart';
 import 'package:faro/src/integrations/native_integration.dart';
 import 'package:faro/src/session/session_activity_kind.dart';
 import 'package:faro/src/session/session_manager.dart';
-import 'package:flutter/cupertino.dart';
+import 'package:flutter/widgets.dart';
 
 class FaroWidgetsBindingObserver extends WidgetsBindingObserver {
   FaroWidgetsBindingObserver({
