@@ -69,9 +69,15 @@ void main() {
   });
   tearDown(() async => root.delete(recursive: true));
 
-  OutboxStore store({int count = 1000, int bytes = 100000, File? legacy}) {
+  OutboxStore store({
+    int count = 1000,
+    int bytes = 100000,
+    File? legacy,
+    String destination = 'collector-a',
+  }) {
     return OutboxStore(
       directory: Directory('${root.path}/outbox'),
+      destination: destination,
       maxCount: count,
       maxBytes: bytes,
       maxAge: const Duration(days: 3),
@@ -92,6 +98,7 @@ void main() {
         final path = '${root.path}/$index.batch.json';
         final contents = jsonEncode({
           'version': 1,
+          'destination': 'collector-a',
           'timestamp': now.millisecondsSinceEpoch + index,
           'payload': {'id': index},
         });
@@ -121,6 +128,7 @@ void main() {
         ),
       );
       final cache = OutboxStore(
+        destination: 'collector-a',
         directory: directory,
         maxCount: 1000,
         maxBytes: 1000000,
@@ -165,6 +173,7 @@ void main() {
         await file.writeAsString(
           jsonEncode({
             'version': 1,
+            'destination': 'collector-a',
             'timestamp': now.millisecondsSinceEpoch,
             'payload': {'id': 'blocked'},
           }),
@@ -187,6 +196,7 @@ void main() {
           () => directory.list(followLinks: false),
         ).thenAnswer((_) => Stream.fromIterable([wrapped]));
         final cache = OutboxStore(
+          destination: 'collector-a',
           directory: directory,
           maxCount: 1000,
           maxBytes: 1000,
@@ -268,6 +278,40 @@ void main() {
       }, failures);
     });
 
+    test('a failed delete on remove does not make the batch pending', () async {
+      final failures = _FailingDeletes();
+      await IOOverrides.runWithIOOverrides(() async {
+        final cache = store();
+        final entry = await cache.enqueue('{"id":1}');
+        await expectLater(
+          cache.remove(entry!),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(await cache.pending(), isEmpty);
+      }, failures);
+    });
+
+    test('drops batches saved for another collector', () async {
+      await store().enqueue('{"id":1}');
+      final other = store(destination: 'collector-b');
+      expect(await other.pending(), isEmpty);
+      expect(
+        root
+            .listSync(recursive: true)
+            .where((entity) => entity.path.endsWith('.batch.json')),
+        isEmpty,
+      );
+    });
+
+    test('ignores a retry deadline saved for another collector', () async {
+      await store().writeRetryState(now.add(const Duration(minutes: 5)), 3);
+      final other = await store(destination: 'collector-b').readRetryState();
+      expect(other.retryAt, isNull);
+      expect(other.failures, 0);
+      final same = await store().readRetryState();
+      expect(same.failures, 3);
+    });
+
     test('legacy import stops on a failed eviction', () async {
       final legacy = File('${root.path}/rum_log.json');
       await legacy.writeAsString(
@@ -317,6 +361,7 @@ void main() {
         () => directory.list(followLinks: false),
       ).thenAnswer((_) => Stream.fromIterable([unreadable, second.file]));
       final recovered = OutboxStore(
+        destination: 'collector-a',
         directory: directory,
         maxCount: 1000,
         maxBytes: 100000,
@@ -350,7 +395,9 @@ void main() {
         final stamp = now.millisecondsSinceEpoch.toString().padLeft(16, '0');
         await File(
           '${cache.directory.path}/$stamp-legacy-0.batch.json',
-        ).writeAsString(jsonEncode({'version': 1, ...record}));
+        ).writeAsString(
+          jsonEncode({'version': 1, 'destination': 'collector-a', ...record}),
+        );
         expect(await cache.pending(), hasLength(1));
         expect(legacy.existsSync(), isFalse);
       },

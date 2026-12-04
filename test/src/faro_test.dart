@@ -58,6 +58,7 @@ class _RecordingOutboxFactory extends CollectorOutboxFactory {
     required FaroTransport collector,
     required OfflineStorageConfig config,
     required bool acceptsNewBatches,
+    String? processIdentifier,
     InternetConnectivityService? internetConnectivityService,
     String? internetConnectionCheckerUrl,
   }) {
@@ -65,6 +66,7 @@ class _RecordingOutboxFactory extends CollectorOutboxFactory {
       collector: collector,
       config: config,
       acceptsNewBatches: acceptsNewBatches,
+      processIdentifier: processIdentifier,
       internetConnectivityService: internetConnectivityService ?? connectivity,
     );
     created.add(outbox);
@@ -124,6 +126,10 @@ void main() {
       );
 
       mockFaroTransport = MockFaroTransport();
+      when(
+        () => mockFaroTransport.collectorUrl,
+      ).thenReturn('https://collector.example/collect');
+      when(() => mockFaroTransport.apiKey).thenReturn('test-key');
       mockBatchTransport = MockBatchTransport();
       mockBaseTransport = MockBaseTransport();
       mockFaroNativeMethods = MockFaroNativeMethods();
@@ -425,6 +431,33 @@ void main() {
         verifyNothingSent();
       });
 
+      test('disabling collection deletes saved batches', () async {
+        when(
+          () => mockFaroTransport.sendWithResult(
+            any(),
+            historical: any(named: 'historical'),
+            timeout: any(named: 'timeout'),
+          ),
+        ).thenAnswer(
+          (_) async => const DeliveryResult(DeliveryStatus.retryableFailure),
+        );
+        await initialize();
+        await outbox().replayCachedData();
+        final store = await outbox().storeForTesting;
+        expect(await store.pending(), hasLength(1));
+
+        Faro().enableDataCollection = false;
+        // Waits for the purge without starting a drain, which would discard
+        // the batches on its own.
+        await outbox().dispose();
+
+        final saved = Directory(
+          '${directory.path}/faro-outbox',
+        ).listSync().where((entity) => entity.path.endsWith('.batch.json'));
+        expect(saved, isEmpty);
+        Faro().enableDataCollection = true;
+      });
+
       for (final online in [true, false]) {
         test('discards opted-out cache (online: $online)', () async {
           SharedPreferences.setMockInitialValues({
@@ -441,10 +474,38 @@ void main() {
       test(
         'storage off still drains a backlog from an earlier launch',
         () async {
-          await initialize(storage: const OfflineStorageConfig());
-          expect(factory.acceptsNewBatches, [false]);
-          expect(collectorOutboxOf(mockFaroTransport), isNull);
+          // An earlier launch with storage on keeps the batch after a
+          // temporary failure.
+          when(
+            () => mockFaroTransport.sendWithResult(
+              any(),
+              historical: any(named: 'historical'),
+              timeout: any(named: 'timeout'),
+            ),
+          ).thenAnswer(
+            (_) async => const DeliveryResult(DeliveryStatus.retryableFailure),
+          );
+          await initialize();
           await outbox().replayCachedData();
+          // Skip the persisted backoff so the next launch sends right away.
+          await (await outbox().storeForTesting).writeRetryState(null, 0);
+          when(
+            () => mockFaroTransport.sendWithResult(
+              any(),
+              historical: any(named: 'historical'),
+              timeout: any(named: 'timeout'),
+            ),
+          ).thenAnswer(
+            (_) async => const DeliveryResult(DeliveryStatus.accepted),
+          );
+          clearInteractions(mockFaroTransport);
+
+          await Faro.resetForTesting();
+          Faro().transports = [];
+          await initialize(storage: const OfflineStorageConfig());
+          expect(factory.acceptsNewBatches, [true, false]);
+          expect(collectorOutboxOf(mockFaroTransport), isNull);
+          await factory.created.last.replayCachedData();
           verify(
             () => mockFaroTransport.sendWithResult(
               any(),
@@ -1086,6 +1147,27 @@ void main() {
         );
 
         verifyNever(() => mockFaroNativeMethods.getCrashReport());
+      });
+
+      test('an Android non-owner engine sends without an outbox', () async {
+        stubRuntimeInfo(ownsPersistence: false);
+        Faro().iosPlatformResolver = () => false;
+        Faro().androidPlatformResolver = () => true;
+
+        await Faro().init(
+          optionsConfiguration: FaroConfig(
+            appName: appName,
+            appVersion: appVersion,
+            appEnv: appEnv,
+            apiKey: apiKey,
+            collectorUrl: 'https://some-url.com',
+            transports: const <FaroTransport>[],
+            offlineStorage: const OfflineStorageConfig(enabled: true),
+          ),
+        );
+
+        final collector = Faro().transports.whereType<FaroTransport>().single;
+        expect(collectorOutboxOf(collector), isNull);
       });
 
       test('Android recovery stops when runtime info is unavailable', () async {
