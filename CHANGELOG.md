@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   acknowledgements can cause duplicate delivery.** See the Reference docs for
   details ([#376](https://github.com/grafana/faro-flutter-sdk/issues/376)).
 
-- **Offline storage defaults to 1,000 batches, 10 MiB and three days.** Expired
+- **Offline storage defaults to 5,000 batches, 10 MiB and three days.** Expired
   batches and the oldest batches beyond capacity are discarded. See the
   Reference docs for details
   ([#376](https://github.com/grafana/faro-flutter-sdk/issues/376)).

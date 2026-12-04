@@ -2045,7 +2045,7 @@ await Faro().runApp(
     offlineStorage: const OfflineStorageConfig(
       enabled: true,
       maxAge: Duration(days: 3), // the defaults
-      maxCount: 1000,
+      maxCount: 5000,
       maxBytes: 10 * 1024 * 1024,
     ),
   ),
@@ -2130,7 +2130,7 @@ Each outbox attempt times out after 30 seconds, and its connection is closed
 then, so a collector that never answers does not leave connections open. All
 storage limits must be positive; `init` throws an `ArgumentError` otherwise.
 
-**Retention is bounded by default:** 1,000 batches, 10 MiB of encoded batch
+**Retention is bounded by default:** 5,000 batches, 10 MiB of encoded batch
 files including their envelopes, and three days of age. Limits are enforced when
 adding batches, during recovery and during drain attempts, including retry
 waits. Expired batches are removed first; capacity pressure evicts the oldest

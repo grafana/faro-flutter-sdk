@@ -13,7 +13,7 @@ class OfflineStorageConfig {
   const OfflineStorageConfig({
     this.enabled = false,
     this.maxAge = const Duration(days: 3),
-    this.maxCount = 1000,
+    this.maxCount = 5000,
     this.maxBytes = 10 * 1024 * 1024,
   }) : assert(maxCount > 0, 'maxCount must be positive'),
        assert(maxBytes > 0, 'maxBytes must be positive');
