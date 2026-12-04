@@ -1,5 +1,9 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:faro/src/data_collection_policy.dart';
 import 'package:faro/src/faro.dart';
+import 'package:faro/src/transport/delivery_result.dart';
 import 'package:faro/src/transport/faro_transport.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -80,6 +84,32 @@ void main() {
     });
 
     group('historical acknowledgement:', () {
+      test(
+        'returns HTTP retry details without discarding the outcome',
+        () async {
+          client = MockClient(
+            (_) async =>
+                http.Response('', 429, headers: {'Retry-After': '120'}),
+          );
+          final started = DateTime.now();
+          final result = await buildTransport().sendWithResult(payload());
+          expect(result.status, DeliveryStatus.retryableFailure);
+          expect(result.statusCode, 429);
+          expect(
+            result.retryAt?.isBefore(started.add(const Duration(seconds: 120))),
+            isFalse,
+          );
+        },
+      );
+
+      test('reports a full buffer as not attempted', () async {
+        final result = await buildTransport(
+          maxBufferLimit: 0,
+        ).sendWithResult(payload());
+        expect(result.status, DeliveryStatus.notAttempted);
+        expect(captured, isEmpty);
+      });
+
       test('returns true for a successful collector response', () async {
         final accepted = await buildTransport().sendHistoricalAcknowledged(
           payload(),
@@ -292,6 +322,43 @@ void main() {
         await buildTransport().send(payload());
 
         expect(captured, isEmpty);
+      });
+    });
+
+    group('timeout:', () {
+      test('closes the connection of a timed-out request', () async {
+        // Accepts the connection and reads the request, but never responds.
+        final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(server.close);
+        final connectionClosed = Completer<void>();
+        server.listen((socket) {
+          socket.listen(
+            (_) {},
+            onDone: () {
+              if (!connectionClosed.isCompleted) connectionClosed.complete();
+              socket.destroy();
+            },
+            onError: (Object _) {
+              if (!connectionClosed.isCompleted) connectionClosed.complete();
+            },
+          );
+        });
+        final transport = FaroTransport(
+          collectorUrl: 'http://127.0.0.1:${server.port}/collect',
+          apiKey: 'test-key',
+          sessionIdResolver: () => 'session-id',
+        );
+
+        final result = await transport.sendWithResult(
+          payload(),
+          timeout: const Duration(milliseconds: 200),
+        );
+
+        expect(result.status, DeliveryStatus.retryableFailure);
+        await expectLater(
+          connectionClosed.future.timeout(const Duration(seconds: 5)),
+          completes,
+        );
       });
     });
   });
