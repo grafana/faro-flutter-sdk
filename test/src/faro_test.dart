@@ -431,6 +431,33 @@ void main() {
         verifyNothingSent();
       });
 
+      test('an opt-out while init is running discards saved data', () async {
+        final runtimeInfo = Completer<Map<String, dynamic>?>();
+        final requested = Completer<void>();
+        when(
+          () => mockFaroNativeMethods.getSessionRuntimeInfo(
+            claimSessionPersistence: any(named: 'claimSessionPersistence'),
+          ),
+        ).thenAnswer((_) {
+          if (!requested.isCompleted) requested.complete();
+          return runtimeInfo.future;
+        });
+        Faro().mobilePlatformResolver = () => true;
+        final initializing = initialize();
+        await requested.future;
+        // The app opts out and back in before init has created the outbox.
+        Faro().enableDataCollection = false;
+        Faro().enableDataCollection = true;
+        runtimeInfo.complete({
+          'processIdentifier': 'com.example.app',
+          'ownsSessionPersistence': true,
+        });
+        await initializing;
+        await outbox().replayCachedData();
+        verifyNothingSent();
+        expect(await (await outbox().storeForTesting).pending(), isEmpty);
+      });
+
       test('disabling collection deletes saved batches', () async {
         when(
           () => mockFaroTransport.sendWithResult(
@@ -451,9 +478,9 @@ void main() {
         // the batches on its own.
         await outbox().dispose();
 
-        final saved = Directory(
-          '${directory.path}/faro-outbox',
-        ).listSync().where((entity) => entity.path.endsWith('.batch.json'));
+        final saved = store.directory.listSync().where(
+          (entity) => entity.path.endsWith('.batch.json'),
+        );
         expect(saved, isEmpty);
         Faro().enableDataCollection = true;
       });

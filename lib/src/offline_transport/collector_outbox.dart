@@ -143,8 +143,18 @@ class CollectorOutbox {
   /// Identifies the collector, so saved batches are only sent where they
   /// were saved for. Computed when storage is first opened.
   late final String _destination = stableHash(
-    '${_collector.collectorUrl}\n${_collector.apiKey}',
+    '${_collector.collectorUrl}\n${_effectiveApiKey(_collector)}',
   );
+
+  /// The API key the collector sends: a custom `x-api-key` header, in any
+  /// casing, overrides the configured key.
+  static String _effectiveApiKey(FaroTransport collector) {
+    for (final header in (collector.headers ?? const {}).entries) {
+      if (header.key.toLowerCase() == 'x-api-key') return header.value;
+    }
+    return collector.apiKey;
+  }
+
   final Duration _initialRetryDelay;
   final Duration _maxRetryDelay;
   final Duration _requestTimeout;

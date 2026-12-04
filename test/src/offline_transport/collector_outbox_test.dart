@@ -674,6 +674,23 @@ void main() {
       expect(await (await transport.storeForTesting).pending(), isEmpty);
     });
 
+    test('drops batches saved with another x-api-key header', () async {
+      final earlier = outbox(
+        destination: FaroTransport(
+          collectorUrl: 'https://collector.example/collect',
+          apiKey: 'test-key',
+          headers: const {'X-API-Key': 'other-tenant-key'},
+          sessionIdResolver: () => 'live-session',
+          httpClient: MockClient((_) async => http.Response('', 503)),
+        ),
+      );
+      await saveEarlier(earlier, payload(session: 'other-tenant'));
+      await earlier.dispose();
+      final transport = outbox();
+      await transport.replayCachedData();
+      expect(requests, isEmpty);
+    });
+
     test('a failed save is not sent while the collector throttles', () async {
       final destination = collector(
         (_) async => http.Response('', 503, headers: {'Retry-After': '120'}),

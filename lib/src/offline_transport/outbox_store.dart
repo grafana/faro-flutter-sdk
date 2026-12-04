@@ -253,8 +253,13 @@ class OutboxStore {
     } on PathNotFoundException {
       _unreadableFiles.remove(file.path);
     } on FormatException {
-      await _delete(file);
       _unreadableFiles.remove(file.path);
+      try {
+        await _delete(file);
+      } on FileSystemException {
+        // Never indexed, so it is not sent. Removal is retried on next start.
+        log('Faro: Outbox could not remove an invalid batch.');
+      }
     } on FileSystemException {
       // Keep inaccessible files for a later drain without rereading others.
       _unreadableFiles[file.path] = file;
