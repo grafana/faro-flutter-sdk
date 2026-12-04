@@ -146,13 +146,14 @@ class CollectorOutbox {
     '${_collector.collectorUrl}\n${_effectiveApiKey(_collector)}',
   );
 
-  /// The API key the collector sends: a custom `x-api-key` header, in any
-  /// casing, overrides the configured key.
+  /// The API key the collector sends. Like `FaroTransport`, custom headers
+  /// are merged last and the last case-insensitive `x-api-key` match wins.
   static String _effectiveApiKey(FaroTransport collector) {
+    var key = collector.apiKey;
     for (final header in (collector.headers ?? const {}).entries) {
-      if (header.key.toLowerCase() == 'x-api-key') return header.value;
+      if (header.key.toLowerCase() == 'x-api-key') key = header.value;
     }
-    return collector.apiKey;
+    return key;
   }
 
   final Duration _initialRetryDelay;
