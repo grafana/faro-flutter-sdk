@@ -85,7 +85,13 @@ class Faro {
     } else {
       _dataCollectionPolicy?.disable();
       final outbox = _outbox;
-      if (outbox != null) unawaited(outbox.discardCachedData());
+      if (outbox != null) {
+        unawaited(outbox.discardCachedData());
+      } else if (_dataCollectionPolicy != null) {
+        // Init has loaded the policy but not created the outbox yet. It must
+        // still discard what was saved before this opt-out.
+        _optedOutBeforeOutbox = true;
+      }
     }
   }
 
@@ -96,6 +102,9 @@ class Faro {
   /// The primary collector's outbox, when offline storage is enabled or a
   /// backlog from an earlier launch is being drained. Null on web.
   CollectorOutbox? _outbox;
+
+  /// Whether collection was turned off during init, before the outbox existed.
+  bool _optedOutBeforeOutbox = false;
   List<BaseTransport> get transports => _transports;
   DataCollectionPolicy? _dataCollectionPolicy;
   UserManager? _userManager;
@@ -309,7 +318,9 @@ class Faro {
       transport.sessionInvalidatedHandler = sessionManager.invalidateSession;
     }
     final outbox = _outbox = _createOutbox(optionsConfiguration);
-    if (collectionDisabledAtLaunch && outbox != null) {
+    final optedOut = collectionDisabledAtLaunch || _optedOutBeforeOutbox;
+    _optedOutBeforeOutbox = false;
+    if (optedOut && outbox != null) {
       // Mark the purge pending before any drain can start. Sends and drains
       // wait for it, so re-enabling right after init cannot deliver telemetry
       // saved while collection was off, including a legacy rum_log.json.
@@ -665,6 +676,7 @@ class Faro {
   Future<void> _tearDownForReset() async {
     await _outbox?.dispose();
     _outbox = null;
+    _optedOutBeforeOutbox = false;
     _dynamicDeviceState?.dispose();
     _dynamicDeviceState = null;
     await _sessionPersistence?.flush();

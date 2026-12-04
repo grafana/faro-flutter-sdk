@@ -2074,7 +2074,8 @@ engines in the same process, such as a headless engine, send their batches
 directly. On Android, an engine whose runtime identity is unavailable also
 sends directly.
 
-Each saved batch remembers the collector URL and API key it was saved for.
+Each saved batch remembers the collector URL and API key it was saved for,
+including an API key set through a custom `x-api-key` header.
 **Batches saved for a different collector are discarded** rather than sent,
 for example after an app update changes `collectorUrl`. A retry wait requested
 by a different collector does not apply either.
@@ -2160,7 +2161,8 @@ unavailable.
 
 Disabling data collection cancels retries and requests removal of saved
 telemetry, including the legacy cache. Initialization also discards saved
-telemetry when collection is disabled, even when offline. Re-enabling
+telemetry when collection is disabled, including when it is disabled while
+`init` is still running, and even when offline. Re-enabling
 collection right after `init`, for example from a consent flow, waits for that
 removal, so telemetry saved before the opt-out is never sent.
 
