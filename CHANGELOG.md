@@ -21,17 +21,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Reference docs for details
   ([#376](https://github.com/grafana/faro-flutter-sdk/issues/376)).
 
-- **Permanent HTTP 4xx rejections are dropped**, including 401 and 403;
-  408 and 429 remain eligible for retry. Correcting credentials later does not
-  recover discarded batches
+- **Saved batches are dropped after permanent HTTP 4xx rejections**,
+  including 401 and 403; 408 and 429 remain eligible for retry. Correcting
+  credentials later does not recover discarded batches
   ([#376](https://github.com/grafana/faro-flutter-sdk/issues/376)).
 
 ### Deprecated
 
 - **`OfflineTransport` is deprecated** in favor of `FaroConfig.offlineStorage`.
   It keeps working for now: adding it before `init` turns offline storage on
-  with its `maxCacheDuration`, but it no longer receives batches itself. It
-  will be removed in a future release
+  with its `maxCacheDuration`, but it no longer receives batches itself.
+  **Without `maxCacheDuration`, cached batches now expire after three days**
+  instead of never, and the count and size limits apply too. It will be
+  removed in a future release
   ([#376](https://github.com/grafana/faro-flutter-sdk/issues/376)).
 
 ### Fixed

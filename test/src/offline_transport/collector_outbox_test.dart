@@ -13,6 +13,7 @@ import 'package:faro/src/offline_transport/outbox_retry_policy.dart';
 import 'package:faro/src/transport/batch_transport.dart';
 import 'package:faro/src/transport/faro_base_transport.dart';
 import 'package:faro/src/transport/faro_transport.dart';
+import 'package:faro/src/util/stable_hash.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -47,6 +48,36 @@ final class _ReadFailures extends IOOverrides {
 }
 
 class _MockFile extends Mock implements File {}
+
+/// Holds batch writes until [release], then fails them.
+final class _HeldWrites extends IOOverrides {
+  final Completer<void> _gate = Completer<void>();
+  final Completer<void> started = Completer<void>();
+
+  void release() => _gate.complete();
+
+  @override
+  File createFile(String path) {
+    final file = super.createFile(path);
+    if (!path.endsWith('.batch.json.tmp')) return file;
+    final held = _MockFile();
+    when(() => held.writeAsString(any(), flush: true)).thenAnswer((_) async {
+      if (!started.isCompleted) started.complete();
+      await _gate.future;
+      throw FileSystemException('Injected write failure', path);
+    });
+    when(held.delete).thenAnswer((_) => file.delete());
+    return held;
+  }
+}
+
+/// The outbox folder of a process without a known identifier.
+String _outboxPath(String base) => '$base/faro-outbox/${stableHash('')}';
+
+/// The destination key of the test collector.
+final _testDestination = stableHash(
+  'https://collector.example/collect\ntest-key',
+);
 
 class _RecordingTransport extends BaseTransport {
   final List<Map<String, dynamic>> payloads = [];
@@ -412,7 +443,7 @@ void main() {
         try {
           await transport.send(payload());
           final store = await transport.storeForTesting;
-          expect(store.directory.path, '${support.path}/faro-outbox');
+          expect(store.directory.path, _outboxPath(support.path));
           expect(await store.pending(), hasLength(2));
           expect(File('${documents.path}/rum_log.json').existsSync(), isFalse);
           expect(
@@ -445,10 +476,11 @@ void main() {
     });
 
     test('caps and rewrites a far-future deadline loaded from disk', () async {
-      final retryFile = File('${directory.path}/faro-outbox/retry.json');
+      final retryFile = File('${_outboxPath(directory.path)}/retry.json');
       await retryFile.parent.create(recursive: true);
       await retryFile.writeAsString(
         jsonEncode({
+          'destination': _testDestination,
           'retryAt': DateTime.now()
               .add(const Duration(days: 1000))
               .millisecondsSinceEpoch,
@@ -606,6 +638,42 @@ void main() {
       expect(await (await transport.storeForTesting).pending(), isEmpty);
     });
 
+    test('a save that fails after an opt-out is not sent directly', () async {
+      final destination = accepting();
+      final transport = outbox(destination: destination);
+      // Index the store first, so the held write is the batch itself.
+      await transport.storeForTesting.then((store) => store.pending());
+      final writes = _HeldWrites();
+      await IOOverrides.runWithIOOverrides(() async {
+        final sending = destination.send(payload(session: 'before-opt-out'));
+        await writes.started.future;
+        // Collection is turned off and on again while the write is pending.
+        // The purge waits for the write, so it is awaited after the release.
+        final purge = transport.discardCachedData();
+        writes.release();
+        await sending;
+        await purge;
+      }, writes);
+      expect(requests, isEmpty);
+    });
+
+    test('drops batches saved for another collector', () async {
+      final earlier = outbox(
+        destination: FaroTransport(
+          collectorUrl: 'https://other.example/collect',
+          apiKey: 'other-key',
+          sessionIdResolver: () => 'live-session',
+          httpClient: MockClient((_) async => http.Response('', 503)),
+        ),
+      );
+      await saveEarlier(earlier, payload(session: 'other-tenant'));
+      await earlier.dispose();
+      final transport = outbox();
+      await transport.replayCachedData();
+      expect(requests, isEmpty);
+      expect(await (await transport.storeForTesting).pending(), isEmpty);
+    });
+
     test('a failed save is not sent while the collector throttles', () async {
       final destination = collector(
         (_) async => http.Response('', 503, headers: {'Retry-After': '120'}),
@@ -685,11 +753,12 @@ void main() {
       await transport.replayCachedData();
       expect(requests, hasLength(1));
       expect(jsonDecode(requests.single.body), payload(session: 'earlier'));
-      expect(Directory('${directory.path}/faro-outbox').existsSync(), isFalse);
+      expect(Directory(_outboxPath(directory.path)).existsSync(), isFalse);
     });
 
-    test('delivers a legacy rum_log.json backlog', () async {
-      await File('${directory.path}/rum_log.json').writeAsString(
+    test('leaves a rum_log.json alone, since the app did not opt in', () async {
+      final legacy = File('${directory.path}/rum_log.json');
+      await legacy.writeAsString(
         jsonEncode({
           'timestamp': DateTime.now().millisecondsSinceEpoch,
           'payload': payload(session: 'legacy'),
@@ -697,8 +766,9 @@ void main() {
       );
       final transport = drainOnly();
       await transport.replayCachedData();
-      expect(jsonDecode(requests.single.body), payload(session: 'legacy'));
-      expect(File('${directory.path}/rum_log.json').existsSync(), isFalse);
+      await transport.discardCachedData();
+      expect(requests, isEmpty);
+      expect(legacy.existsSync(), isTrue);
     });
 
     test('does not save new batches or attach to the collector', () async {

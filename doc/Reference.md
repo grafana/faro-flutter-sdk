@@ -2063,9 +2063,21 @@ renamed into the outbox before its HTTP request starts. A successful save
 means the batch is on disk; it does not mean the collector has already
 accepted it. The outbox lives in a `faro-outbox` folder in the app's
 Application Support directory, which users cannot browse even when the host
-app enables iOS file sharing. The previous `rum_log.json` cache in the
-Documents directory is imported before delivery. Interrupted imports use
-deterministic file names so importing again does not create extra copies.
+app enables iOS file sharing. Each process has its own subfolder. When
+offline storage is on, the previous `rum_log.json` cache in the Documents
+directory is imported before delivery. Interrupted imports use deterministic
+file names so importing again does not create extra copies.
+
+Only the Flutter engine that owns the process-scoped
+[session record](#session-lifecycle--rotation) saves and delivers batches. Other
+engines in the same process, such as a headless engine, send their batches
+directly. On Android, an engine whose runtime identity is unavailable also
+sends directly.
+
+Each saved batch remembers the collector URL and API key it was saved for.
+**Batches saved for a different collector are discarded** rather than sent,
+for example after an app update changes `collectorUrl`. A retry wait requested
+by a different collector does not apply either.
 
 If a batch cannot be saved, for example because the disk is full or the batch
 is larger than `maxBytes`, the collector makes one direct attempt instead,
@@ -2081,7 +2093,8 @@ release.
 
 If offline storage is off but batches were saved by an earlier launch with it
 on, they are delivered once on the next start and the folder is then removed.
-Turning offline storage off does not delete them.
+Turning offline storage off does not delete them. A `rum_log.json` file is only
+read while offline storage is on, so it is left alone otherwise.
 
 | Delivery outcome | Saved batch |
 | --- | --- |

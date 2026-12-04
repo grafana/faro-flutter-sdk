@@ -367,8 +367,11 @@ class Faro {
   ///
   /// With offline storage off, the outbox only drains a backlog left by an
   /// earlier launch that had it on. Web has no file system and sends directly.
+  /// Only the engine that owns the process state gets an outbox; other
+  /// engines, such as a headless one, send directly.
   CollectorOutbox? _createOutbox(FaroConfig options) {
     if (_platformInfoProvider.isWeb) return null;
+    if (!_ownsProcessState) return null;
     final collector = _transports.whereType<FaroTransport>().firstOrNull;
     if (collector == null) return null;
     var storage = options.offlineStorage;
@@ -388,6 +391,7 @@ class Faro {
           collector: collector,
           config: storage,
           acceptsNewBatches: storage.enabled,
+          processIdentifier: _sessionProcessIdentifier,
           internetConnectivityService: connectivity,
           internetConnectionCheckerUrl: checkerUrl,
         );
@@ -1308,10 +1312,15 @@ class Faro {
     }
   }
 
-  bool get _shouldAttemptCrashRecovery {
+  bool get _shouldAttemptCrashRecovery => _ownsProcessState;
+
+  /// Whether this engine owns the process-scoped state on disk: the session
+  /// record, crash recovery and the outbox. Other engines in the process must
+  /// not race the owner's files.
+  bool get _ownsProcessState {
     if (_isAndroidPlatform()) {
-      // An unresolved runtime must not consume a historical exit before the
-      // process-scoped session owner can attribute it correctly.
+      // An unresolved runtime must not touch process state before the
+      // process-scoped session owner is known.
       return _ownsSessionPersistence == true;
     }
     return _ownsSessionPersistence == true ||

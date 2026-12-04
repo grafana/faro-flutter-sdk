@@ -10,6 +10,7 @@ import 'package:faro/src/offline_transport/internet_connectivity_service.dart';
 import 'package:faro/src/offline_transport/outbox_retry_policy.dart';
 import 'package:faro/src/offline_transport/outbox_store.dart';
 import 'package:faro/src/transport/faro_transport.dart';
+import 'package:faro/src/util/stable_hash.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -52,6 +53,7 @@ class CollectorOutboxFactory {
     required FaroTransport collector,
     required OfflineStorageConfig config,
     required bool acceptsNewBatches,
+    String? processIdentifier,
     InternetConnectivityService? internetConnectivityService,
     String? internetConnectionCheckerUrl,
   }) {
@@ -59,6 +61,7 @@ class CollectorOutboxFactory {
       collector: collector,
       config: config,
       acceptsNewBatches: acceptsNewBatches,
+      processIdentifier: processIdentifier,
       internetConnectivityService: internetConnectivityService,
       internetConnectionCheckerUrl: internetConnectionCheckerUrl,
     );
@@ -74,7 +77,12 @@ class CollectorOutboxFactory {
 ///
 /// With [acceptsNewBatches] off, the outbox only drains batches left on disk
 /// by an earlier launch that had offline storage enabled. It does not attach
-/// to the collector, listen to connectivity or create any files.
+/// to the collector, listen to connectivity, create any files or read the
+/// legacy `rum_log.json`.
+///
+/// Batches are kept per process, in a folder named after
+/// [processIdentifier], and remember the collector they were saved for.
+/// Batches saved for another collector URL or API key are discarded.
 class CollectorOutbox {
   /// Creates an outbox for [collector].
   ///
@@ -83,6 +91,7 @@ class CollectorOutbox {
     required FaroTransport collector,
     required OfflineStorageConfig config,
     bool acceptsNewBatches = true,
+    String? processIdentifier,
     InternetConnectivityService? internetConnectivityService,
     String? internetConnectionCheckerUrl,
     Duration initialRetryDelay = const Duration(seconds: 1),
@@ -93,6 +102,7 @@ class CollectorOutbox {
        _maxCount = config.maxCount,
        _maxBytes = config.maxBytes,
        _acceptsNewBatches = acceptsNewBatches,
+       _processKey = stableHash(processIdentifier ?? ''),
        _initialRetryDelay = initialRetryDelay,
        _maxRetryDelay = maxRetryDelay,
        _requestTimeout = requestTimeout,
@@ -128,6 +138,13 @@ class CollectorOutbox {
   final int _maxCount;
   final int _maxBytes;
   final bool _acceptsNewBatches;
+  final String _processKey;
+
+  /// Identifies the collector, so saved batches are only sent where they
+  /// were saved for. Computed when storage is first opened.
+  late final String _destination = stableHash(
+    '${_collector.collectorUrl}\n${_collector.apiKey}',
+  );
   final Duration _initialRetryDelay;
   final Duration _maxRetryDelay;
   final Duration _requestTimeout;
@@ -161,15 +178,19 @@ class CollectorOutbox {
     return session == null || session != Faro().meta.session?.id;
   }
 
-  Future<({Directory directory, File legacy})> _locations() async {
+  Future<({Directory directory, File? legacy})> _locations() async {
     // Every batch is saved before delivery and can hold user, session and
     // stack trace data. Application Support is never shown to the user,
     // unlike Documents with iOS file sharing enabled.
     final support = await getApplicationSupportDirectory();
-    // Earlier releases cached offline batches in Documents.
+    // Android processes of one app share this folder, so each gets its own.
+    final directory = Directory('${support.path}/faro-outbox/$_processKey');
+    // Earlier releases cached offline batches in Documents. The generic name
+    // is only treated as Faro's when the app opted in to offline storage.
+    if (!_acceptsNewBatches) return (directory: directory, legacy: null);
     final documents = await getApplicationDocumentsDirectory();
     return (
-      directory: Directory('${support.path}/faro-outbox'),
+      directory: directory,
       legacy: File('${documents.path}/rum_log.json'),
     );
   }
@@ -180,6 +201,7 @@ class CollectorOutbox {
           final locations = await _locations();
           return OutboxStore(
             directory: locations.directory,
+            destination: _destination,
             legacyFile: locations.legacy,
             maxCount: _maxCount,
             maxBytes: _maxBytes,
@@ -197,9 +219,7 @@ class CollectorOutbox {
     if (_store != null) return true;
     final locations = await _locations();
     // ignore: avoid_slow_async_io
-    return await locations.directory.exists() ||
-        // ignore: avoid_slow_async_io
-        await locations.legacy.exists();
+    return locations.directory.exists();
   }
 
   /// Saves a snapshot of [payloadJson] and starts delivery in the background.
@@ -225,7 +245,7 @@ class CollectorOutbox {
       final entry = await store.enqueue(encoded);
       if (entry == null) {
         log('Faro: Batch exceeds offline storage limits; not saved.');
-        return OutboxHandoff.notSaved;
+        return _unsaved(generation);
       }
       if (!Faro().enableDataCollection || generation != _generation) {
         try {
@@ -244,8 +264,18 @@ class CollectorOutbox {
       return OutboxHandoff.saved;
     } catch (error) {
       log('Faro: Batch could not be saved (${error.runtimeType}).');
-      return OutboxHandoff.notSaved;
+      return _unsaved(generation);
     }
+  }
+
+  /// A batch that was not saved may get a direct attempt, unless collection
+  /// was turned off since it was handed over. Re-enabling must not release
+  /// telemetry from before the opt-out.
+  OutboxHandoff _unsaved(int generation) {
+    if (_disposed) return OutboxHandoff.notSaved;
+    return Faro().enableDataCollection && generation == _generation
+        ? OutboxHandoff.notSaved
+        : OutboxHandoff.discarded;
   }
 
   /// Drains eligible batches on startup, reconnect, foreground or retry timer.

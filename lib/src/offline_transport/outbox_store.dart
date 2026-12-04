@@ -54,8 +54,11 @@ class OutboxEntry {
 /// Network operations must happen outside this store's operation lock.
 class OutboxStore {
   /// Creates storage in [directory], importing [legacyFile] before delivery.
+  ///
+  /// Batches and retry state saved for another [destination] are discarded.
   OutboxStore({
     required this.directory,
+    required this.destination,
     required this.maxCount,
     required this.maxBytes,
     required this.maxAge,
@@ -69,6 +72,10 @@ class OutboxStore {
 
   /// The directory containing this outbox's files.
   final Directory directory;
+
+  /// Identifies the collector batches are saved for, such as a hash of its
+  /// URL and API key. Batches saved for another collector are never sent.
+  final String destination;
 
   /// Maximum number of committed batches.
   final int maxCount;
@@ -137,10 +144,14 @@ class OutboxStore {
     await _prune();
   });
 
-  /// Removes a terminal batch. A failed deletion leaves it eligible for replay.
+  /// Removes a terminal batch.
+  ///
+  /// The entry leaves the index before its file is deleted, so a failed
+  /// deletion cannot make it pending again in this launch. The file is indexed
+  /// again on the next start, which replays it at most once.
   Future<void> remove(OutboxEntry entry) => _locked(() async {
-    await _delete(entry.file);
     _entries.removeWhere((item) => item.file.uri == entry.file.uri);
+    await _delete(entry.file);
   });
 
   /// Deletes retained telemetry, retry state and the legacy cache.
@@ -165,6 +176,10 @@ class OutboxStore {
         await _initialize();
         try {
           final state = _decodeMap(await _retryFile.readAsString());
+          if (state['destination'] != destination) {
+            // A wait requested by another collector does not apply.
+            return (retryAt: null, failures: 0);
+          }
           final failures = state['failures'];
           if (failures is! int) {
             throw const FormatException('Invalid retry count.');
@@ -187,6 +202,7 @@ class OutboxStore {
           await _atomicWrite(
             _retryFile,
             jsonEncode({
+              'destination': destination,
               'retryAt': retryAt.millisecondsSinceEpoch,
               'failures': failures,
             }),
@@ -226,6 +242,11 @@ class OutboxStore {
             record['payload'] is! Map<String, dynamic>) {
           throw const FormatException('Invalid outbox record.');
         }
+        if (record['destination'] != destination) {
+          // Saved for another collector, for example before the app changed
+          // its collector URL. It must not be delivered to this one.
+          throw const FormatException('Outbox record for another collector.');
+        }
         _entries.add(OutboxEntry(file, _timestamp(record['timestamp']), size));
       }
       _unreadableFiles.remove(file.path);
@@ -248,8 +269,8 @@ class OutboxStore {
   }) async {
     if (_clock().difference(timestamp) > maxAge) return null;
     final contents =
-        '{"version":1,"timestamp":'
-        '${timestamp.millisecondsSinceEpoch},"payload":$payload}';
+        '{"version":1,"timestamp":${timestamp.millisecondsSinceEpoch},'
+        '"destination":${jsonEncode(destination)},"payload":$payload}';
     final bytes = utf8.encode(contents).length;
     if (bytes > maxBytes) return null;
     final filename =
