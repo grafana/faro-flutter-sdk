@@ -102,6 +102,9 @@ class FaroTransport extends BaseTransport {
 
   /// Sends a payload and retains the HTTP outcome for persistent delivery.
   ///
+  /// Meant for Faro's offline outbox, not for apps: [DeliveryResult] is not
+  /// part of the public API and may change without notice.
+  ///
   /// Historical retries must not invalidate the live session. [timeout] bounds
   /// an attempt; a timed-out request may still have reached the collector.
   Future<DeliveryResult> sendWithResult(
