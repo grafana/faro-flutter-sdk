@@ -52,6 +52,7 @@ class _RecordingOutboxFactory extends CollectorOutboxFactory {
   final InternetConnectivityService connectivity;
   final List<CollectorOutbox> created = [];
   final List<bool> acceptsNewBatches = [];
+  final List<OfflineStorageConfig> configs = [];
 
   @override
   CollectorOutbox create({
@@ -71,6 +72,7 @@ class _RecordingOutboxFactory extends CollectorOutboxFactory {
     );
     created.add(outbox);
     this.acceptsNewBatches.add(acceptsNewBatches);
+    configs.add(config);
     return outbox;
   }
 }
@@ -551,6 +553,58 @@ void main() {
         await initialize(storage: const OfflineStorageConfig());
         expect(factory.acceptsNewBatches, [true]);
         expect(collectorOutboxOf(mockFaroTransport), same(outbox()));
+      });
+
+      group('invalid limits fall back to the defaults', () {
+        void expectDefaultLimits(OfflineStorageConfig config) {
+          const defaults = OfflineStorageConfig();
+          expect(config.maxAge, defaults.maxAge);
+          expect(config.maxCount, defaults.maxCount);
+          expect(config.maxBytes, defaults.maxBytes);
+        }
+
+        // maxCount and maxBytes are also asserted in debug builds, so only
+        // maxAge can reach init here. The same fallback covers all three in
+        // release builds.
+        for (final enabled in [true, false]) {
+          test(
+            'a zero maxAge does not stop init (enabled: $enabled)',
+            () async {
+              await initialize(
+                storage: OfflineStorageConfig(
+                  enabled: enabled,
+                  maxAge: Duration.zero,
+                ),
+              );
+              expect(factory.acceptsNewBatches, [enabled]);
+              expectDefaultLimits(factory.configs.single);
+            },
+          );
+        }
+
+        test('a negative maxAge does not stop init', () async {
+          await initialize(
+            storage: const OfflineStorageConfig(
+              enabled: true,
+              maxAge: Duration(days: -1),
+            ),
+          );
+          expect(factory.acceptsNewBatches, [true]);
+          expectDefaultLimits(factory.configs.single);
+        });
+
+        test('a zero legacy maxCacheDuration does not stop init', () async {
+          Faro().transports = [
+            // ignore: deprecated_member_use_from_same_package
+            OfflineTransport(
+              maxCacheDuration: Duration.zero,
+              internetConnectivityService: service,
+            ),
+          ];
+          await initialize(storage: const OfflineStorageConfig());
+          expect(factory.acceptsNewBatches, [true]);
+          expectDefaultLimits(factory.configs.single);
+        });
       });
 
       test('no outbox without a collector', () async {

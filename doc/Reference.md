@@ -2127,8 +2127,12 @@ killed and may be suspended in the background; startup and foregrounding
 resume work.
 
 Each outbox attempt times out after 30 seconds, and its connection is closed
-then, so a collector that never answers does not leave connections open. All
-storage limits must be positive; `init` throws an `ArgumentError` otherwise.
+then, so a collector that never answers does not leave connections open.
+
+All storage limits must be positive. Debug builds assert this for `maxCount`
+and `maxBytes`. Otherwise, if any limit is zero or negative, `init` logs a
+warning and uses the default limits, so a bad value never stops the app from
+starting.
 
 **Retention is bounded by default:** 5,000 batches, 10 MiB of encoded batch
 files including their envelopes, and three days of age. Limits are enforced when

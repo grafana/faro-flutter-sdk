@@ -8,6 +8,7 @@ import 'dart:ui' show RootIsolateToken;
 import 'package:faro/src/configurations/batch_config.dart';
 import 'package:faro/src/configurations/dynamic_device_state_config.dart';
 import 'package:faro/src/configurations/faro_config.dart';
+import 'package:faro/src/configurations/offline_storage_config.dart';
 import 'package:faro/src/core/pod.dart';
 import 'package:faro/src/data_collection_policy.dart';
 import 'package:faro/src/device_info/dynamic_device_state_provider.dart';
@@ -395,6 +396,14 @@ class Faro {
       storage = settings.config;
       checkerUrl = settings.internetConnectionCheckerUrl;
       connectivity = settings.internetConnectivityService;
+    }
+    // A telemetry setting must never stop the app from starting, so invalid
+    // limits fall back to the defaults instead of throwing.
+    if (storage.maxAge <= Duration.zero ||
+        storage.maxCount <= 0 ||
+        storage.maxBytes <= 0) {
+      log('Faro: Invalid offline storage limits; using defaults.');
+      storage = OfflineStorageConfig(enabled: storage.enabled);
     }
     return pod
         .resolve(collectorOutboxFactoryProvider)

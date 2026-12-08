@@ -8,8 +8,9 @@
 ///
 /// The option is ignored on web, which sends directly.
 class OfflineStorageConfig {
-  /// Creates an offline storage configuration. Every limit must be positive;
-  /// `Faro().init` throws an [ArgumentError] otherwise.
+  /// Creates an offline storage configuration. Every limit must be positive.
+  /// Debug builds assert this for [maxCount] and [maxBytes]; otherwise
+  /// `Faro().init` logs a warning and uses the default limits.
   const OfflineStorageConfig({
     this.enabled = false,
     this.maxAge = const Duration(days: 3),
