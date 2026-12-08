@@ -10,6 +10,8 @@ jobs:
     name: Publish to pub.dev
     environment: pub.dev
     runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.published.outputs.done }}
     permissions:
       id-token: write # pub.dev OIDC + Sigstore signing for attest-build-provenance
       attestations: write # publish to GitHub attestations API
@@ -62,6 +64,11 @@ jobs:
 
       - name: Publish to pub.dev
         run: dart pub publish -f
+
+      # Lets notify-slack run even if the later archive fetch or attestation fails.
+      - name: Record publication
+        id: published
+        run: echo "done=true" >> "$GITHUB_OUTPUT"
 
       # `dart pub publish` builds the archive in memory and uploads it; there
       # is no stable local path we can attest. After pub.dev has processed
@@ -116,3 +123,62 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ steps.fetch.outputs.tarball }}
+
+  # Runs only after pub.dev publish succeeds, so Slack never announces a release
+  # that did not ship. Notes come from this tag's CHANGELOG.md section.
+  notify-slack:
+    name: Announce release in Slack
+    runs-on: ubuntu-latest
+    needs: publish
+    if: ${{ always() && needs.publish.outputs.published == 'true' }}
+    timeout-minutes: 10
+    permissions:
+      id-token: write # Vault login (OIDC) for the Slack bot token
+      contents: read
+    env:
+      SLACK_CHANNEL_ID: C06VCFH55FZ # #mobile-o11y
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build Slack payload
+        id: payload
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          # Text between "## [<version>]" and the next "## [" heading.
+          notes=$(awk -v v="$version" 'index($0, "## [" v "]") == 1 { found = 1; next } found && /^## \[/ { exit } found' CHANGELOG.md \
+            | perl .github/scripts/release-notes-to-slack.pl "$url")
+          if [ -z "$notes" ]; then
+            notes="No changelog entry found. See <${url}|the release>."
+          fi
+          payload=$(jq -nc --arg channel "$SLACK_CHANNEL_ID" --arg tag "$TAG" --arg url "$url" --arg notes "$notes" '{
+            channel: $channel,
+            text: "Faro Flutter SDK \($tag) released",
+            blocks: [
+              {type: "section", text: {type: "mrkdwn", text: ":faro-1: *Faro Flutter SDK released* :faro-1:"}},
+              {type: "section", text: {type: "mrkdwn", text: "*<\($url)|\($tag)>*\n\($notes)", verbatim: true}}
+            ]
+          }')
+          echo "payload=${payload}" >> "$GITHUB_OUTPUT"
+
+      - name: Send Slack message
+        id: slack
+        uses: grafana/shared-workflows/actions/send-slack-message@551bc8d50017d3e95d5da3f8a4826e733a208dc0 # send-slack-message/v3.0.2
+        with:
+          method: chat.postMessage
+          payload-templated: false
+          payload: ${{ steps.payload.outputs.payload }}
+
+      # The shared action logs Slack API errors (bot not in channel, bad blocks) without failing.
+      - name: Fail if Slack did not accept the message
+        if: steps.slack.outputs.ts == ''
+        run: |
+          echo "::error::Slack returned no message timestamp; the announcement was not posted"
+          exit 1
