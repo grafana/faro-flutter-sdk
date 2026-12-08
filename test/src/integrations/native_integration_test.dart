@@ -317,22 +317,68 @@ void main() {
       });
     });
 
-    test('getWarmStart correctly pushes warm start measurement', () async {
-      nativeIntegration.setWarmStart();
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      nativeIntegration.getWarmStart();
+    group('warm starts', () {
+      late FakeAsync time;
 
-      expect(router.ingested, hasLength(1));
-      final measurement = router.ingested.single.asMeasurement;
-      expect(measurement?.type, 'app_startup');
-    });
+      setUp(() {
+        time = FakeAsync();
+        nativeIntegration = NativeIntegration(
+          telemetryRouter: router,
+          warmStartTimer: time.getClock(DateTime.utc(2026)).stopwatch(),
+        );
+      });
 
-    test('vitals measurements are ingested as passive telemetry', () async {
-      nativeIntegration.setWarmStart();
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      nativeIntegration.getWarmStart();
+      test(
+        'reports only the latest start, once, as passive telemetry',
+        () async {
+          await nativeIntegration.getWarmStart();
+          nativeIntegration.setWarmStart();
+          time.elapseBlocking(const Duration(seconds: 2));
+          nativeIntegration.setWarmStart();
+          time.elapseBlocking(const Duration(milliseconds: 7));
+          await nativeIntegration.getWarmStart();
+          await nativeIntegration.getWarmStart();
 
-      expect(router.activities, [SessionActivityKind.passive]);
+          final measurement = router.ingested.single.asMeasurement;
+          expect(measurement?.type, 'app_startup');
+          expect(measurement?.values, {'appStartDuration': 7, 'coldStart': 0});
+          expect(router.activities, [SessionActivityKind.passive]);
+        },
+      );
+
+      test('accepts exactly 60 seconds but not a microsecond more', () async {
+        nativeIntegration.setWarmStart();
+        time.elapseBlocking(const Duration(seconds: 60, microseconds: 1));
+        await nativeIntegration.getWarmStart();
+        expect(router.ingested, isEmpty);
+
+        nativeIntegration.setWarmStart();
+        time.elapseBlocking(const Duration(seconds: 60));
+        await nativeIntegration.getWarmStart();
+        expect(router.ingested.single.asMeasurement?.values, {
+          'appStartDuration': 60000,
+          'coldStart': 0,
+        });
+      });
+
+      test('discards a return shorter than one reported millisecond', () async {
+        nativeIntegration.setWarmStart();
+        time.elapseBlocking(const Duration(microseconds: 999));
+        await nativeIntegration.getWarmStart();
+        time.elapseBlocking(const Duration(seconds: 1));
+        await nativeIntegration.getWarmStart();
+
+        expect(router.ingested, isEmpty);
+      });
+
+      test('a queued callback cannot report after disposal', () async {
+        nativeIntegration.setWarmStart();
+        time.elapseBlocking(const Duration(milliseconds: 10));
+        nativeIntegration.dispose();
+        await nativeIntegration.getWarmStart();
+
+        expect(router.ingested, isEmpty);
+      });
     });
 
     group('getAppStart', () {
@@ -395,7 +441,7 @@ void main() {
       test('discards a duration beyond the plausible bound', () async {
         stubAppStart({
           'appStartDurationMillis':
-              NativeIntegration.maxColdStartDuration.inMilliseconds + 1,
+              NativeIntegration.maxStartDuration.inMilliseconds + 1,
           'isUserVisibleColdStart': true,
           'prewarmed': false,
         });
@@ -408,7 +454,7 @@ void main() {
       test('keeps a duration exactly at the plausible bound', () async {
         stubAppStart({
           'appStartDurationMillis':
-              NativeIntegration.maxColdStartDuration.inMilliseconds,
+              NativeIntegration.maxStartDuration.inMilliseconds,
           'isUserVisibleColdStart': true,
           'prewarmed': false,
         });

@@ -38,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Interrupted warm starts are no longer counted.** The SDK drops a return
+  if the app goes back to the background before its next frame or if the
+  return takes more than 60 seconds.
+
 - **Apps on go_router 18 no longer send an extra `view_changed` event** when
   a router pop reveals a dialog or a `Navigator.push` route. go_router 18
   pops the Navigator before it notifies `FaroRouterTracker`, so the tracker

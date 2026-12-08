@@ -22,8 +22,10 @@ class NativeIntegration with WidgetsBindingObserver implements Disposable {
   NativeIntegration({
     required TelemetryRouter telemetryRouter,
     @visibleForTesting bool? isAndroid,
+    @visibleForTesting Stopwatch? warmStartTimer,
   }) : _telemetryRouter = telemetryRouter,
-       _isAndroidOverride = isAndroid;
+       _isAndroidOverride = isAndroid,
+       _warmStartTimer = warmStartTimer ?? Stopwatch();
 
   final TelemetryRouter _telemetryRouter;
   final bool? _isAndroidOverride;
@@ -33,7 +35,7 @@ class NativeIntegration with WidgetsBindingObserver implements Disposable {
   // throws. Only mobile code paths ask.
   bool get _isAndroid => _isAndroidOverride ?? Platform.isAndroid;
 
-  int _warmStart = 0;
+  final Stopwatch _warmStartTimer;
   Timer? _vitalsTimer;
   ProcessVitalsSampler? _processVitalsSampler;
   bool _observesLifecycle = false;
@@ -84,6 +86,7 @@ class NativeIntegration with WidgetsBindingObserver implements Disposable {
   /// it is never disposed after a newer instance has taken over.
   @override
   void dispose() {
+    _warmStartTimer.stop();
     _vitalsTimer?.cancel();
     _vitalsTimer = null;
     _processVitalsSampler?.dispose();
@@ -179,7 +182,7 @@ class NativeIntegration with WidgetsBindingObserver implements Disposable {
     }
   }
 
-  /// Upper bound on a plausible user-visible cold start.
+  /// Upper bound for cold and warm start measurements.
   ///
   /// Android rejects process starts it can show were not user-initiated, but
   /// iOS cannot detect a background launch at all. This bound is the backstop,
@@ -191,7 +194,7 @@ class NativeIntegration with WidgetsBindingObserver implements Disposable {
   /// A tighter bound would discard genuine slow launches on low-end devices
   /// without rejecting meaningfully more of the background starts this guards
   /// against, which run to hours.
-  static const maxColdStartDuration = Duration(seconds: 60);
+  static const maxStartDuration = Duration(seconds: 60);
 
   /// Get app start metrics for cold start
   ///
@@ -217,7 +220,7 @@ class NativeIntegration with WidgetsBindingObserver implements Disposable {
         return;
       }
       if (durationMillis <= 0 ||
-          durationMillis > maxColdStartDuration.inMilliseconds) {
+          durationMillis > maxStartDuration.inMilliseconds) {
         log('Faro: discarding implausible cold start of $durationMillis ms');
         return;
       }
@@ -231,22 +234,28 @@ class NativeIntegration with WidgetsBindingObserver implements Disposable {
     }
   }
 
-  /// Set timestamp for warm start measurement
+  /// Starts timing a return to the foreground.
   void setWarmStart() {
-    _warmStart = DateTime.now().millisecondsSinceEpoch;
+    _warmStartTimer
+      ..reset()
+      ..start();
   }
 
-  /// Get app start metrics for warm start
+  /// Reports a pending warm start at most once.
   Future<void> getWarmStart() async {
+    if (!_warmStartTimer.isRunning) {
+      return;
+    }
+    _warmStartTimer.stop();
+    final elapsed = _warmStartTimer.elapsed;
+    if (elapsed.inMilliseconds == 0 || elapsed > maxStartDuration) {
+      return;
+    }
     try {
-      final warmStartDuration =
-          DateTime.now().millisecondsSinceEpoch - _warmStart;
-      if (warmStartDuration > 0) {
-        _pushVitalsMeasurement({
-          'appStartDuration': warmStartDuration,
-          'coldStart': 0,
-        }, 'app_startup');
-      }
+      _pushVitalsMeasurement({
+        'appStartDuration': elapsed.inMilliseconds,
+        'coldStart': 0,
+      }, 'app_startup');
     } catch (error) {
       log('Error getting warm start metrics: $error');
     }

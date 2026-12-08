@@ -418,7 +418,9 @@ process creation; detected iOS prewarming uses the anchor described below.
 It ends when native code reads the clock, not at an exact frame timestamp.
 If `Faro.init` runs after the first frame, the measurement includes that delay.
 A **warm start** begins in Flutter's `resumed` handler and ends in a post-frame
-callback. It is only reported when the app had actually been backgrounded.
+callback. The app must have been in the background. If it leaves the
+foreground again before that callback, or the return takes more than 60
+seconds, the SDK drops that measurement.
 A launch reports a cold start alone, and a momentary loss of focus such as a
 notification banner reports nothing.
 
