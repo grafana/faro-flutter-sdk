@@ -192,5 +192,89 @@ void main() {
 
       verify(() => mockNativeIntegration.getWarmStart()).called(1);
     });
+
+    testWidgets('only the latest return can finish on the next frame', (
+      tester,
+    ) async {
+      final observer = FaroWidgetsBindingObserver(
+        nativeIntegration: mockNativeIntegration,
+        sessionManager: mockSessionManager,
+        onAppBackgrounded: () async {},
+      );
+      final callbacks = <String>[];
+      when(() => mockNativeIntegration.getWarmStart()).thenAnswer((_) async {
+        callbacks.add('warm start');
+      });
+      observer.didChangeAppLifecycleState(AppLifecycleState.hidden);
+      observer.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      tester.binding.addPostFrameCallback(
+        (_) => callbacks.add('between returns'),
+      );
+      observer.didChangeAppLifecycleState(AppLifecycleState.hidden);
+      observer.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      tester.binding.scheduleFrame();
+      await tester.pump();
+
+      expect(callbacks, ['between returns', 'warm start']);
+      verify(() => mockNativeIntegration.setWarmStart()).called(2);
+      verify(
+        () => mockSessionManager.checkSession(
+          activity: SessionActivityKind.meaningful,
+        ),
+      ).called(2);
+    });
+
+    testWidgets('reattaching a backgrounded engine still reports its return', (
+      tester,
+    ) async {
+      await lifecycle(tester, [
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+        AppLifecycleState.detached,
+        AppLifecycleState.resumed,
+      ]);
+
+      verify(() => mockNativeIntegration.setWarmStart()).called(1);
+      verify(() => mockNativeIntegration.getWarmStart()).called(1);
+    });
+
+    testWidgets('detaching alone does not make a launch a warm return', (
+      tester,
+    ) async {
+      await lifecycle(tester, [
+        AppLifecycleState.detached,
+        AppLifecycleState.resumed,
+      ]);
+      verifyNever(() => mockNativeIntegration.getWarmStart());
+    });
+
+    testWidgets('losing focus before the frame does not abandon a return', (
+      tester,
+    ) async {
+      await lifecycle(tester, [
+        AppLifecycleState.hidden,
+        AppLifecycleState.resumed,
+        AppLifecycleState.inactive,
+      ]);
+      verify(() => mockNativeIntegration.getWarmStart()).called(1);
+    });
+
+    for (final state in [
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.detached,
+    ]) {
+      testWidgets('does not finish a return that became ${state.name}', (
+        tester,
+      ) async {
+        await lifecycle(tester, [
+          AppLifecycleState.hidden,
+          AppLifecycleState.resumed,
+          state,
+        ]);
+
+        verifyNever(() => mockNativeIntegration.getWarmStart());
+      });
+    }
   });
 }
