@@ -7,6 +7,7 @@ import 'dart:developer';
 import 'dart:io';
 
 import 'package:faro/src/session/session_manager.dart';
+import 'package:faro/src/util/stable_hash.dart';
 import 'package:path_provider/path_provider.dart';
 
 /// The minimal session state retained between process starts.
@@ -396,23 +397,12 @@ class SessionPersistenceFactory {
 
   Future<SessionPersistence> create({required String processIdentifier}) async {
     final supportDirectory = await _applicationSupportDirectory();
-    final storageKey = _stableStorageKey(processIdentifier);
+    final storageKey = stableHash(processIdentifier);
     final file = File(
       '${supportDirectory.path}${Platform.pathSeparator}'
       'faro${Platform.pathSeparator}sessions${Platform.pathSeparator}'
       '$storageKey.json',
     );
     return SessionPersistence(store: SessionFileStore(file: file));
-  }
-
-  String _stableStorageKey(String value) {
-    final offsetBasis = BigInt.parse('cbf29ce484222325', radix: 16);
-    final prime = BigInt.parse('100000001b3', radix: 16);
-    final mask = BigInt.parse('ffffffffffffffff', radix: 16);
-    var hash = offsetBasis;
-    for (final byte in utf8.encode(value)) {
-      hash = ((hash ^ BigInt.from(byte)) * prime) & mask;
-    }
-    return hash.toRadixString(16).padLeft(16, '0');
   }
 }

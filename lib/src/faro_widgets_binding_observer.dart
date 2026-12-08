@@ -6,16 +6,20 @@ import 'package:faro/src/session/session_activity_kind.dart';
 import 'package:faro/src/session/session_manager.dart';
 import 'package:flutter/widgets.dart';
 
+/// Reports lifecycle telemetry and resumes pending SDK work on foregrounding.
 class FaroWidgetsBindingObserver extends WidgetsBindingObserver {
+  /// Connects session transitions with background and foreground callbacks.
   FaroWidgetsBindingObserver({
     required NativeIntegration nativeIntegration,
     required SessionManager sessionManager,
     required Future<void> Function() onAppBackgrounded,
     bool reportWarmStart = true,
+    Future<void> Function()? onAppForegrounded,
   }) : _nativeIntegration = nativeIntegration,
        _sessionManager = sessionManager,
        _onAppBackgrounded = onAppBackgrounded,
-       _reportWarmStart = reportWarmStart;
+       _reportWarmStart = reportWarmStart,
+       _onAppForegrounded = onAppForegrounded;
 
   final NativeIntegration _nativeIntegration;
 
@@ -26,6 +30,7 @@ class FaroWidgetsBindingObserver extends WidgetsBindingObserver {
   final bool _reportWarmStart;
   final SessionManager _sessionManager;
   final Future<void> Function() _onAppBackgrounded;
+  final Future<void> Function()? _onAppForegrounded;
   AppLifecycleState? _previousState;
 
   /// Whether the app has left the foreground since it last resumed.
@@ -35,19 +40,31 @@ class FaroWidgetsBindingObserver extends WidgetsBindingObserver {
   /// that merely completes app launch and transient focus changes.
   bool _hasLeftForeground = false;
 
+  // A post-frame callback cannot be removed once it has been queued.
+  Object? _pendingWarmReturn;
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
-    if (_isOutOfForeground(state)) {
+    final backgrounded = _isOutOfForeground(state);
+    if (backgrounded || state == AppLifecycleState.detached) {
+      _pendingWarmReturn = null;
+    }
+    if (backgrounded) {
       _hasLeftForeground = true;
     } else if (state == AppLifecycleState.resumed && _hasLeftForeground) {
       _sessionManager.checkSession(activity: SessionActivityKind.meaningful);
       _hasLeftForeground = false;
       if (_reportWarmStart) {
-        WidgetsBinding.instance.addPostFrameCallback((timeStamp) {
-          _nativeIntegration.getWarmStart();
-        });
+        final warmReturn = Object();
+        _pendingWarmReturn = warmReturn;
         _nativeIntegration.setWarmStart();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (identical(_pendingWarmReturn, warmReturn)) {
+            _pendingWarmReturn = null;
+            unawaited(_nativeIntegration.getWarmStart());
+          }
+        });
       }
     }
 
@@ -60,6 +77,9 @@ class FaroWidgetsBindingObserver extends WidgetsBindingObserver {
     );
     if (state != AppLifecycleState.resumed) {
       unawaited(_onAppBackgrounded());
+    } else {
+      final onForegrounded = _onAppForegrounded;
+      if (onForegrounded != null) unawaited(onForegrounded());
     }
     _previousState = state;
   }
@@ -69,8 +89,8 @@ class FaroWidgetsBindingObserver extends WidgetsBindingObserver {
   /// `inactive` is excluded on purpose: the app is still frontmost and merely
   /// not receiving events, which is what a notification banner or a glance at
   /// the app switcher looks like. Returning from one of those is not a warm
-  /// start. `detached` is excluded because an app that comes back from it
-  /// starts over, which is a cold start.
+  /// start. `detached` by itself is not a background transition: the engine
+  /// also starts in that state before it has a view.
   static bool _isOutOfForeground(AppLifecycleState state) =>
       state == AppLifecycleState.paused || state == AppLifecycleState.hidden;
 }
