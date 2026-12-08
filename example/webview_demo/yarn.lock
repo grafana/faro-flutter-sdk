@@ -278,32 +278,32 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@grafana/faro-core@npm:^2.15.0":
-  version: 2.15.0
-  resolution: "@grafana/faro-core@npm:2.15.0"
+"@grafana/faro-core@npm:^2.16.0":
+  version: 2.16.0
+  resolution: "@grafana/faro-core@npm:2.16.0"
   dependencies:
     "@opentelemetry/api": "npm:^1.9.0"
     "@opentelemetry/otlp-transformer": "npm:^0.223.0"
-  checksum: 10c0/ae9cdd25883ba01399fd8eb8336536e1070288867af8a4a0380282a48960900a9e31a05be51418f6612aa1ec599efbb091a65a62aab24795ce8fde8398eaeeab
+  checksum: 10c0/c5835abaae753f343b06b77dc1477db5bf78141a61b59dc110a448e22fc60c46b37ed090a90e555191dc109414db7b839e65cfa4330800ef479b93096760c7b4
   languageName: node
   linkType: hard
 
-"@grafana/faro-web-sdk@npm:^2.15.0, @grafana/faro-web-sdk@npm:^2.2.4":
-  version: 2.15.0
-  resolution: "@grafana/faro-web-sdk@npm:2.15.0"
+"@grafana/faro-web-sdk@npm:^2.16.0, @grafana/faro-web-sdk@npm:^2.2.4":
+  version: 2.16.0
+  resolution: "@grafana/faro-web-sdk@npm:2.16.0"
   dependencies:
-    "@grafana/faro-core": "npm:^2.15.0"
+    "@grafana/faro-core": "npm:^2.16.0"
     ua-parser-js: "npm:1.0.41"
     web-vitals: "npm:^6.0.0"
-  checksum: 10c0/4f5d12badba7f97b8aec9dab06e1c379d144ce28c6f9f0c327cbaed21277031768a5a845d45bd9dab20c9b7b73ff70a73c3a8419a34377db053d7cc425894b50
+  checksum: 10c0/618d1fc7bdc33089c0f14e4653ad6c175a88801cec980cb0ad55febd9455847f928dd825cef6f5c4ffcdef37b81980a02ddf45ae12fa5393e3d13f999a3a0804
   languageName: node
   linkType: hard
 
 "@grafana/faro-web-tracing@npm:^2.2.4":
-  version: 2.15.0
-  resolution: "@grafana/faro-web-tracing@npm:2.15.0"
+  version: 2.16.0
+  resolution: "@grafana/faro-web-tracing@npm:2.16.0"
   dependencies:
-    "@grafana/faro-web-sdk": "npm:^2.15.0"
+    "@grafana/faro-web-sdk": "npm:^2.16.0"
     "@opentelemetry/api": "npm:^1.9.0"
     "@opentelemetry/core": "npm:^2.0.0"
     "@opentelemetry/exporter-trace-otlp-http": "npm:^0.223.0"
@@ -314,7 +314,7 @@ __metadata:
     "@opentelemetry/resources": "npm:^2.0.0"
     "@opentelemetry/sdk-trace-web": "npm:^2.0.0"
     "@opentelemetry/semantic-conventions": "npm:^1.32.0"
-  checksum: 10c0/7a5ef08ff80cd459e1fa7049ea8ebbb4195239360d2e74d89b1ca20a3117394eab90220395de0060c1af736aae731bb592ddb438107c249dea7915568ae338a2
+  checksum: 10c0/a291a58bc2cf922b84316a09b43d376f2441f6d38643f73837f17db8f5e0289b1ff96d3609d41f05578afb57e2e6cad401fa51b0f94b33c7911e2a1424b1eabb
   languageName: node
   linkType: hard
 
@@ -1262,10 +1262,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"globals@npm:17.14.0":
-  version: 17.14.0
-  resolution: "globals@npm:17.14.0"
-  checksum: 10c0/422d17c24e87170d4aa566b97a53339ae451c2f4d78512594a7ca951cdb939bc4a85c10071e6dcf77ca63de48713a77f2e71eb9214e44880233dff2090e92731
+"globals@npm:17.15.0":
+  version: 17.15.0
+  resolution: "globals@npm:17.15.0"
+  checksum: 10c0/c1999d652518ee87f669ca409cfa136be56eba954a5a88be76c4612bd6aa482746c50a67389904da05e20ca00fe432233989c91fb7724fff3ac26ba4e06eb20e
   languageName: node
   linkType: hard
 
@@ -1890,9 +1890,9 @@ __metadata:
   linkType: hard
 
 "tar@npm:^8.0.2":
-  version: 8.0.4
-  resolution: "tar@npm:8.0.4"
-  checksum: 10c0/dad19b521ad5bcf749dd6b20e686aa47d67bc8b43ddcce7f7732818d36da733170d8be5611374e96e39b1ed6f4ac82ed4592ff420d69a1e56a19c111740290db
+  version: 8.1.3
+  resolution: "tar@npm:8.1.3"
+  checksum: 10c0/e0461b34a76dbba5501636d7f2b3bbc60e0e0310fb21927f7e9710ab0dc65d26d429e767c8170d6e026b91a8d97fef14e23aed28c200ccb457f64eab4aca9666
   languageName: node
   linkType: hard
 
@@ -2035,7 +2035,7 @@ __metadata:
     eslint: "npm:10.16.0"
     eslint-plugin-react-hooks: "npm:7.1.1"
     eslint-plugin-react-refresh: "npm:0.5.8"
-    globals: "npm:17.14.0"
+    globals: "npm:17.15.0"
     react: "npm:^19.2.0"
     react-dom: "npm:^19.2.0"
     vite: "npm:8.4.0"
