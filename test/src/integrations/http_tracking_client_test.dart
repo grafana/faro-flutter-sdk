@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:faro/src/core/pod.dart';
+import 'package:faro/src/faro.dart';
 import 'package:faro/src/integrations/http_tracking_client.dart';
 import 'package:faro/src/integrations/http_tracking_filter.dart';
 import 'package:faro/src/session/session_activity_kind.dart';
@@ -114,6 +115,57 @@ void main() {
         () => client.openUrl('GET', url),
         throwsA(isA<SocketException>()),
       );
+    });
+
+    // Regression guard for https://github.com/grafana/faro-flutter-sdk/issues/75:
+    // request telemetry comes from the span (`faro.tracing.fetch`), not from
+    // a separate per-request `http_request` event.
+    test('completed request does not emit legacy http_request event', () async {
+      final router = _RecordingRouter();
+      pod.overrideProvider<TelemetryRouter>(
+        telemetryRouterProvider,
+        (_) => router,
+      );
+      addTearDown(() => pod.removeOverride(telemetryRouterProvider));
+      trackingFilter.configure(collectorUrl: null, ignoreUrls: null);
+
+      final url = Uri.parse('http://example.com/path');
+      final mockResponse = MockHttpClientResponse();
+      final mockResponseHeaders = MockHttpHeaders();
+      when(
+        () => mockHttpClient.openUrl('GET', url),
+      ).thenAnswer((_) async => mockHttpClientRequest);
+      when(() => mockHttpClientRequest.contentLength).thenReturn(0);
+      when(mockHttpClientRequest.close).thenAnswer((_) async => mockResponse);
+      when(() => mockResponse.statusCode).thenReturn(200);
+      when(() => mockResponse.headers).thenReturn(mockResponseHeaders);
+      when(() => mockResponseHeaders.contentLength).thenReturn(0);
+      when(() => mockResponseHeaders.contentType).thenReturn(null);
+      when(
+        () => mockResponse.listen(
+          any(),
+          onError: any(named: 'onError'),
+          onDone: any(named: 'onDone'),
+          cancelOnError: any(named: 'cancelOnError'),
+        ),
+      ).thenAnswer((invocation) {
+        return const Stream<List<int>>.empty().listen(
+          invocation.positionalArguments[0] as void Function(List<int>)?,
+          onError: invocation.namedArguments[#onError] as Function?,
+          onDone: invocation.namedArguments[#onDone] as void Function()?,
+          cancelOnError: invocation.namedArguments[#cancelOnError] as bool?,
+        );
+      });
+
+      final request = await client.openUrl('GET', url);
+      final response = await request.close();
+      await response.drain<void>();
+
+      final eventNames = router.ingested
+          .map((item) => item.asEvent?.name)
+          .nonNulls;
+      expect(eventNames, isNot(contains('http_request')));
+      expect(Faro().eventMark, isEmpty);
     });
   });
 

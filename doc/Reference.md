@@ -1249,6 +1249,36 @@ type in `error.type`, unless the span already has an error. These failures do
 not add exception types to HTTP events. When a response exists, both status-code
 attributes contain its actual code, including after a body failure.
 
+### Migrating from the legacy `http_request` event
+
+Before 0.12.0, `HttpTrackingClient` also sent a custom `http_request` event for
+every request. That event is no longer emitted. The `faro.tracing.fetch` event
+described above carries the same data, so dashboards, alerts and queries that
+filter on `http_request` need to switch to `faro.tracing.fetch` and the new
+attribute names:
+
+| Legacy `http_request` attribute | `faro.tracing.fetch` replacement |
+| --- | --- |
+| `method` | `http.method` |
+| `url` | `http.url` (now sanitized, see below) |
+| `status_code` | `http.status_code` (`"0"` for failures without a response) |
+| `request_size` | `http.request_size` |
+| `response_size` | `http.response_size` |
+| `content_type` | `http.content_type` |
+| `duration` (milliseconds) | `duration_ns` (**nanoseconds**: divide by 1,000,000) |
+| `eventStart`, `eventEnd` (epoch milliseconds) | Start and end timestamps of the HTTP span in Tempo |
+| `trace_id`, `span_id` | `trace.trace_id`, `trace.span_id` (the event's trace context) |
+
+In Loki, change the event filter from `event_name="http_request"` to
+`event_name="faro.tracing.fetch"`, then update every event attribute field the
+query reads to the new name from the table, for example `http.status_code`
+instead of `status_code`.
+
+The `faro.tracing.fetch` event also adds attributes the legacy event never had,
+such as `http.host`, `http.scheme`, `http.user_agent` and `error.type`. Failed
+requests that never received a response also produce an event now, with
+`http.status_code` set to `"0"`.
+
 ### HTTP URL sanitization
 
 HTTP spans (`url.full`), HTTP events (`http.url`) and fallback `network_error`
