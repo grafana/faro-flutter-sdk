@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:faro/src/core/pod.dart';
 import 'package:faro/src/faro.dart';
 import 'package:faro/src/faro_user_interaction_widget.dart';
@@ -240,6 +242,136 @@ void main() {
         },
       );
     }
+  });
+
+  group('FaroUserInteractionWidget covered routes:', () {
+    // Puts a full-width button at the same spot on two stacked routes, so a
+    // tap on the top route also lies inside the covered route's button.
+    Widget routePage(String label, {required VoidCallback onPressed}) {
+      return Scaffold(
+        body: Center(
+          child: SizedBox(
+            width: 300,
+            height: 80,
+            child: ElevatedButton(onPressed: onPressed, child: Text(label)),
+          ),
+        ),
+      );
+    }
+
+    void verifyOnlyInteraction(String description) {
+      final captured = verify(
+        () => mockFaro.pushEvent(
+          'user_interaction',
+          attributes: captureAny(named: 'attributes'),
+        ),
+      ).captured;
+      expect(captured, hasLength(1));
+      expect(
+        (captured.single as Map<String, dynamic>)['element_description'],
+        description,
+      );
+    }
+
+    testWidgets('describes the button on top of a covered list of cards', (
+      tester,
+    ) async {
+      // Mirrors the example app: home, a list of tappable cards, then a page
+      // of buttons pushed on top of the list.
+      final navigatorKey = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        FaroUserInteractionWidget(
+          child: MaterialApp(
+            navigatorKey: navigatorKey,
+            home: routePage('Home action', onPressed: () {}),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      unawaited(
+        navigatorKey.currentState!.push(
+          MaterialPageRoute<void>(
+            builder: (_) => Scaffold(
+              body: ListView(
+                children: [
+                  for (var i = 0; i < 20; i++)
+                    Card(
+                      child: ListTile(
+                        title: Text('Covered card $i'),
+                        onTap: () {},
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      unawaited(
+        navigatorKey.currentState!.push(
+          MaterialPageRoute<void>(
+            builder: (_) => Scaffold(
+              body: Column(
+                children: [
+                  for (var i = 0; i < 5; i++)
+                    ElevatedButton(
+                      onPressed: () {},
+                      child: Text('Top action $i'),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Top action 2'));
+      await tester.pump();
+
+      verifyOnlyInteraction('Top action 2');
+    });
+
+    testWidgets('describes the dialog button, not the page under it', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        FaroUserInteractionWidget(
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) => routePage(
+                'Covered action',
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => Center(
+                    child: SizedBox(
+                      width: 300,
+                      height: 80,
+                      child: Material(
+                        child: TextButton(
+                          onPressed: () {},
+                          child: const Text('Dialog action'),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Covered action'));
+      await tester.pumpAndSettle();
+      clearInteractions(mockFaro);
+
+      await tester.tap(find.text('Dialog action'));
+      await tester.pump();
+
+      verifyOnlyInteraction('Dialog action');
+    });
   });
 
   testWidgets('records a recognized tap as meaningful session activity', (
