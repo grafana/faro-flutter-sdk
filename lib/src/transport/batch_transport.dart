@@ -178,6 +178,17 @@ class BatchTransport {
     }
   }
 
+  /// Sends the open payload now instead of at the next interval, for
+  /// telemetry the app may not get another chance to send, such as the
+  /// `background` lifecycle event before the app is suspended.
+  void sendNow() {
+    if (payloadSize() == 0) {
+      return;
+    }
+    flush(_payload);
+    resetPayload();
+  }
+
   void dispose() {
     _flushTimer?.cancel();
   }

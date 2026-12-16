@@ -760,10 +760,34 @@ but only meaningful work refreshes the 15-minute inactivity window.
 | Navigation and screen updates from `FaroNavigationObserver` or `setViewMeta` | Meaningful | Refreshes inactivity |
 | `startUserAction` | Meaningful | Refreshes inactivity in the foreground or background |
 | Spans linked to an active user action | Meaningful | Refreshes inactivity |
-| Return to `AppLifecycleState.resumed` | Meaningful | Checks expiry first, then refreshes the valid session |
+| Return to the foreground (`device.app.lifecycle` with `foreground`, from the native lifecycle) | Meaningful | Checks expiry first, then refreshes the valid session |
 | `pushEvent`, `pushLog`, `pushError`, and `pushMeasurement` | Passive | Checks expiry but does not refresh inactivity |
 | Unmarked HTTP and custom spans | Passive | Checks expiry but does not refresh inactivity |
 | Session events, other lifecycle events, asset loads, and automatic vitals | Passive | Checks expiry but does not refresh inactivity |
+
+**App lifecycle.** On Android and iOS, Faro sends the OpenTelemetry
+`device.app.lifecycle` event with one attribute, read from the platform in the
+plugin's native code rather than from Flutter's `AppLifecycleState`:
+
+- **iOS:** `ios.app.state` is `active`, `inactive`, `foreground`, `background`
+  or `terminate`, from the five `UIApplication` notifications.
+- **Android:** `android.app.state` is `created` before any activity of the
+  process has been visible, `foreground` when the first activity starts and
+  `background` when the last one stops. A configuration change is not a
+  change.
+
+The first event is the state when the process started observing. After that,
+an event is sent only when the state changes, with the time the platform
+reported it. Only `foreground` after another state counts as a return to the
+app. Web sends no lifecycle event.
+
+On Android the plugin starts observing from its content provider, before any
+activity exists, so a cold start sends `created`. If observation starts later
+and can't tell `created` from `background`, no starting state is sent and the
+first change is the first event.
+
+A `background` event sends the open batch at once, so telemetry recorded just
+before the app is suspended or killed doesn't wait for the next batch interval.
 
 Use `startUserAction` when application work should explicitly keep a session
 active. Network work refreshes inactivity only when its span is linked to that

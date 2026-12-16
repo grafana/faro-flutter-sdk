@@ -1,12 +1,16 @@
 package com.grafana.faro;
 
+import android.app.Application;
 import android.content.ContentProvider;
+import android.content.Context;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.net.Uri;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+
+import io.flutter.Log;
 
 /**
  * Runs at process init so the SDK can tell a user-initiated launch apart from a
@@ -19,6 +23,9 @@ import androidx.annotation.Nullable;
  * importance. This provider exists solely to take that sample. It stores no
  * data, answers no queries, and is never addressed by anyone.
  *
+ * <p>It also installs the {@link AppLifecycleTracker}, which has to see the
+ * first activity start to report the {@code created} starting state.
+ *
  * <p>It is merged into the host app's manifest automatically. An app that does
  * not want it can drop it with
  * {@code <provider android:name="com.grafana.faro.FaroStartupProvider"
@@ -30,7 +37,26 @@ public final class FaroStartupProvider extends ContentProvider {
     @Override
     public boolean onCreate() {
         AppStartTracker.recordProcessInit();
+        installAppLifecycleTracker();
         return true;
+    }
+
+    /**
+     * Starts tracking activity visibility before any activity exists, so the
+     * first {@code device.app.lifecycle} state is {@code created} and the
+     * first activity start is seen.
+     */
+    private void installAppLifecycleTracker() {
+        try {
+            Context context = getContext();
+            Context applicationContext = context == null ? null : context.getApplicationContext();
+            if (applicationContext instanceof Application) {
+                AppLifecycleTracker.install((Application) applicationContext, null, true);
+            }
+        } catch (RuntimeException error) {
+            // The plugin installs it later, when it attaches.
+            Log.w("FaroStartupProvider", "Could not install the lifecycle tracker", error);
+        }
     }
 
     @Nullable

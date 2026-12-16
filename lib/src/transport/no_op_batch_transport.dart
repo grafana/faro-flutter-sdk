@@ -46,6 +46,9 @@ class NoOpBatchTransport implements BatchTransport {
   void dispose() {}
 
   @override
+  void sendNow() {}
+
+  @override
   bool isPayloadEmpty() => true;
 
   @override

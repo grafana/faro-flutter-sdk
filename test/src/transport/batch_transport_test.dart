@@ -226,6 +226,28 @@ void main() {
       batchTransport.dispose();
     });
 
+    test('sendNow sends the open payload and empties it', () {
+      final batchTransport = BatchTransport(
+        payload: Payload(Meta(view: ViewMeta(''))),
+        transports: [mockBaseTransport],
+        batchConfig: BatchConfig(
+          enabled: true,
+          sendTimeout: const Duration(seconds: 10),
+          payloadItemLimit: 100,
+        ),
+      );
+
+      batchTransport.sendNow();
+      verifyNever(() => mockBaseTransport.send(any()));
+
+      batchTransport.addEvent(Event('device.app.lifecycle'));
+      batchTransport.sendNow();
+
+      verify(() => mockBaseTransport.send(any())).called(1);
+      expect(batchTransport.payloadSize(), equals(0));
+      batchTransport.dispose();
+    });
+
     test('resetPayload should clear all items', () {
       final payload = Payload(Meta(view: ViewMeta('')));
 

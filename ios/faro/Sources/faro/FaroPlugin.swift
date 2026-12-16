@@ -39,6 +39,15 @@ public class FaroPlugin: NSObject, FlutterPlugin {
       binaryMessenger: registrar.messenger()
     )
     deviceStateChannel.setStreamHandler(DeviceStateStreamHandler())
+
+    // Registration runs on the main thread, during launch or when an engine
+    // is created later. Either way the tracker reads the current state.
+    AppLifecycleTracker.shared.start()
+    let appLifecycleChannel = FlutterEventChannel(
+      name: "faro/app_lifecycle",
+      binaryMessenger: registrar.messenger()
+    )
+    appLifecycleChannel.setStreamHandler(AppLifecycleStreamHandler())
   }
     
     private static func isCrashReportAutoEnabled() -> Bool{
