@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:faro/src/core/pod.dart';
-import 'package:faro/src/faro.dart';
 import 'package:faro/src/integrations/http_tracking_client.dart';
 import 'package:faro/src/integrations/http_tracking_filter.dart';
 import 'package:faro/src/session/session_activity_kind.dart';
@@ -164,8 +163,8 @@ void main() {
       final eventNames = router.ingested
           .map((item) => item.asEvent?.name)
           .nonNulls;
+      expect(request, isA<FaroTrackingHttpClientRequest>());
       expect(eventNames, isNot(contains('http_request')));
-      expect(Faro().eventMark, isEmpty);
     });
   });
 
