@@ -14,6 +14,11 @@ import UIKit
 /// launch, so a record made while nobody listens waits for the next listener.
 /// A later listener, such as a new engine, does not get the records already
 /// delivered.
+///
+/// A `background` delivered to listeners holds a background task, so iOS
+/// doesn't suspend the app before Dart has sent its batches. The task ends
+/// when every listener it went to has reported them sent, when a later
+/// `background` takes its place, or when iOS runs out of time.
 final class AppLifecycleTracker {
   /// An `ios.app.state` value.
   enum State: String, CaseIterable {
@@ -38,10 +43,30 @@ final class AppLifecycleTracker {
   typealias Record = [String: Any]
   typealias Listener = (Record) -> Void
 
+  /// Begins and ends `UIApplication` background tasks.
+  struct BackgroundTasks {
+    /// Begins a task, or returns `.invalid` when the app can't give one.
+    let begin: (_ expirationHandler: @escaping () -> Void) -> UIBackgroundTaskIdentifier
+    let end: (UIBackgroundTaskIdentifier) -> Void
+
+    /// The shared application's tasks. There are none in an app extension or
+    /// before the app exists.
+    static let application = BackgroundTasks(
+      begin: { expirationHandler in
+        AppLifecycleTracker.sharedApplication()?.beginBackgroundTask(
+          withName: "faro.background-flush",
+          expirationHandler: expirationHandler
+        ) ?? .invalid
+      },
+      end: { AppLifecycleTracker.sharedApplication()?.endBackgroundTask($0) }
+    )
+  }
+
   private let notificationCenter: NotificationCenter
   private let isAppExtension: () -> Bool
   private let readState: () -> State?
   private let now: () -> Date
+  private let backgroundTasks: BackgroundTasks
   private let lock = NSLock()
   private var observers: [NSObjectProtocol] = []
   private var pending: [Record] = []
@@ -49,17 +74,28 @@ final class AppLifecycleTracker {
   private var lastState: State?
   private var lastTimestampMillis: Int64?
   private var isStarted = false
+  /// The task held for a `background` record.
+  private struct HeldTask {
+    let id: UIBackgroundTaskIdentifier
+    let timestampMillis: Int64
+    /// The listeners the record went to that haven't reported yet.
+    var reportsLeft: Int
+  }
+
+  private var heldTask: HeldTask?
 
   init(
     notificationCenter: NotificationCenter = .default,
     isAppExtension: @escaping () -> Bool = { Bundle.main.bundleURL.pathExtension == "appex" },
     readState: @escaping () -> State? = { AppLifecycleTracker.readApplicationState() },
-    now: @escaping () -> Date = Date.init
+    now: @escaping () -> Date = Date.init,
+    backgroundTasks: BackgroundTasks = .application
   ) {
     self.notificationCenter = notificationCenter
     self.isAppExtension = isAppExtension
     self.readState = readState
     self.now = now
+    self.backgroundTasks = backgroundTasks
   }
 
   /// The five notifications OpenTelemetry associates with `ios.app.state`.
@@ -135,11 +171,60 @@ final class AppLifecycleTracker {
 
   /// Records `state` unless it repeats the last state recorded in this process.
   func record(_ state: State) {
-    let entry: Record? = locked {
-      guard state != lastState else { return nil }
-      return append(state)
+    let delivery: (entry: Record, listenerCount: Int)? = locked {
+      guard state != lastState, let entry = append(state) else { return nil }
+      return (entry, listeners.count)
     }
-    if let entry { notify(entry) }
+    guard let delivery else { return }
+    // Begun before the listeners get the record, so a report can't arrive
+    // first.
+    if state == .background,
+       let timestamp = delivery.entry[Self.timestampKey] as? Int64 {
+      holdBackgroundTask(for: timestamp, reports: delivery.listenerCount)
+    }
+    notify(delivery.entry)
+  }
+
+  /// Counts one listener's report that its batches up to the `background`
+  /// record at `timestampMillis` are handed off, and ends the task once every
+  /// listener the record went to has reported. A report for an earlier record
+  /// does nothing.
+  func backgroundFlushFinished(timestampMillis: Int64) {
+    let ended: UIBackgroundTaskIdentifier? = locked {
+      guard var task = heldTask, task.timestampMillis == timestampMillis else { return nil }
+      task.reportsLeft -= 1
+      guard task.reportsLeft <= 0 else {
+        heldTask = task
+        return nil
+      }
+      heldTask = nil
+      return task.id
+    }
+    if let ended { backgroundTasks.end(ended) }
+  }
+
+  /// Holds a task for the `background` record at `timestampMillis` until
+  /// `reports` listeners have reported, in place of any task still held for
+  /// an earlier one.
+  private func holdBackgroundTask(for timestampMillis: Int64, reports: Int) {
+    endHeldTask { _ in true }
+    var id = UIBackgroundTaskIdentifier.invalid
+    id = backgroundTasks.begin { [weak self] in
+      self?.endHeldTask { $0.id == id }
+    }
+    guard id != .invalid else { return }
+    locked {
+      heldTask = HeldTask(id: id, timestampMillis: timestampMillis, reportsLeft: reports)
+    }
+  }
+
+  private func endHeldTask(where matches: (HeldTask) -> Bool) {
+    let ended: UIBackgroundTaskIdentifier? = locked {
+      guard let task = heldTask, matches(task) else { return nil }
+      heldTask = nil
+      return task.id
+    }
+    if let ended { backgroundTasks.end(ended) }
   }
 
   /// Runs `body` with `lock` held. `NSLock.withLock` needs iOS 16.
@@ -189,11 +274,7 @@ final class AppLifecycleTracker {
   /// `UIApplication.shared` is unavailable in extensions, so it is looked up
   /// dynamically.
   static func readApplicationState() -> State? {
-    guard
-      let application = UIApplication.value(
-        forKeyPath: #keyPath(UIApplication.shared)
-      ) as? UIApplication
-    else {
+    guard let application = sharedApplication() else {
       return nil
     }
     switch application.applicationState {
@@ -202,6 +283,12 @@ final class AppLifecycleTracker {
     case .background: return .background
     @unknown default: return nil
     }
+  }
+
+  /// `UIApplication.shared`, or nil in an app extension, where it is
+  /// unavailable, and before the app exists.
+  static func sharedApplication() -> UIApplication? {
+    UIApplication.value(forKeyPath: #keyPath(UIApplication.shared)) as? UIApplication
   }
 }
 

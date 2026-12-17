@@ -51,6 +51,9 @@ class BatchTransport {
   final DynamicDeviceStateProvider? _dynamicDeviceState;
   Timer? _flushTimer;
 
+  /// The batches still being handed to the transports.
+  final Set<Future<void>> _sending = {};
+
   /// The dynamic values that were current when the items of the open payload
   /// were captured. Every item in the payload shares them.
   DynamicDeviceState? _payloadState;
@@ -107,19 +110,34 @@ class BatchTransport {
     }
     _addDynamicDeviceState(payloadJson);
 
-    if (_transports.isNotEmpty) {
-      for (final transport in List<BaseTransport>.of(_transports)) {
-        try {
-          await transport.send(payloadJson);
-        } catch (error) {
-          // A failing transport must not crash the host app or prevent
-          // independent destinations from receiving this batch.
-          log(
-            'Faro: ${transport.runtimeType} handoff failed '
-            '(${error.runtimeType}).',
-          );
-        }
-      }
+    // Every transport gets the batch at once, so a slow one doesn't hold back
+    // the others, such as when the app may be suspended after [sendNow].
+    final sending = Future.wait(
+      List<BaseTransport>.of(
+        _transports,
+      ).map((transport) => _handOff(transport, payloadJson)),
+    );
+    _sending.add(sending);
+    try {
+      await sending;
+    } finally {
+      _sending.remove(sending);
+    }
+  }
+
+  Future<void> _handOff(
+    BaseTransport transport,
+    Map<String, dynamic> payloadJson,
+  ) async {
+    try {
+      await transport.send(payloadJson);
+    } catch (error) {
+      // A failing transport must not crash the host app or prevent
+      // independent destinations from receiving this batch.
+      log(
+        'Faro: ${transport.runtimeType} handoff failed '
+        '(${error.runtimeType}).',
+      );
     }
   }
 
@@ -181,12 +199,16 @@ class BatchTransport {
   /// Sends the open payload now instead of at the next interval, for
   /// telemetry the app may not get another chance to send, such as the
   /// `background` lifecycle event before the app is suspended.
-  void sendNow() {
-    if (payloadSize() == 0) {
-      return;
+  ///
+  /// Completes once every transport has finished with every batch sent so
+  /// far. That includes a batch that was already being sent, such as one that
+  /// reached the item limit with the last item added.
+  Future<void> sendNow() async {
+    if (payloadSize() > 0) {
+      unawaited(flush(_payload));
+      resetPayload();
     }
-    flush(_payload);
-    resetPayload();
+    await Future.wait(List<Future<void>>.of(_sending));
   }
 
   void dispose() {

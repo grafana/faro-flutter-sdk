@@ -1,5 +1,7 @@
 // ignore_for_file: avoid_redundant_argument_values
 
+import 'dart:async';
+
 import 'package:fake_async/fake_async.dart';
 import 'package:faro/src/configurations/batch_config.dart';
 import 'package:faro/src/device_info/dynamic_device_state_provider.dart';
@@ -246,6 +248,145 @@ void main() {
       verify(() => mockBaseTransport.send(any())).called(1);
       expect(batchTransport.payloadSize(), equals(0));
       batchTransport.dispose();
+    });
+
+    test('sendNow hands the payload to every transport before it returns', () {
+      final slowTransport = MockBaseTransport();
+      final slowSend = Completer<void>();
+      when(() => slowTransport.send(any())).thenAnswer((_) => slowSend.future);
+      final batchTransport = BatchTransport(
+        payload: Payload(Meta(view: ViewMeta(''))),
+        transports: [slowTransport, mockBaseTransport],
+        batchConfig: BatchConfig(
+          enabled: true,
+          sendTimeout: const Duration(seconds: 10),
+          payloadItemLimit: 100,
+        ),
+      );
+
+      batchTransport.addEvent(Event('device.app.lifecycle'));
+      batchTransport.sendNow();
+
+      verify(() => slowTransport.send(any())).called(1);
+      verify(() => mockBaseTransport.send(any())).called(1);
+      slowSend.complete();
+      batchTransport.dispose();
+    });
+
+    test('sendNow completes once every transport has the payload', () async {
+      final slowTransport = MockBaseTransport();
+      final slowSend = Completer<void>();
+      when(() => slowTransport.send(any())).thenAnswer((_) => slowSend.future);
+      final batchTransport = BatchTransport(
+        payload: Payload(Meta(view: ViewMeta(''))),
+        transports: [mockBaseTransport, slowTransport],
+        batchConfig: BatchConfig(
+          enabled: true,
+          sendTimeout: const Duration(seconds: 10),
+          payloadItemLimit: 100,
+        ),
+      );
+      addTearDown(batchTransport.dispose);
+
+      var sent = false;
+      await batchTransport.sendNow();
+      batchTransport.addEvent(Event('device.app.lifecycle'));
+      unawaited(batchTransport.sendNow().then((_) => sent = true));
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, isFalse);
+
+      slowSend.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, isTrue);
+    });
+
+    group('sendNow also waits for a batch already being sent', () {
+      late MockBaseTransport slowTransport;
+      late Completer<void> slowSend;
+
+      setUp(() {
+        slowTransport = MockBaseTransport();
+        slowSend = Completer<void>();
+        when(
+          () => slowTransport.send(any()),
+        ).thenAnswer((_) => slowSend.future);
+      });
+
+      BatchTransport create(BatchConfig batchConfig) {
+        final batchTransport = BatchTransport(
+          payload: Payload(Meta(view: ViewMeta(''))),
+          transports: [slowTransport],
+          batchConfig: batchConfig,
+        );
+        addTearDown(batchTransport.dispose);
+        return batchTransport;
+      }
+
+      Future<void> expectSendNowWaits(BatchTransport batchTransport) async {
+        var sent = false;
+        unawaited(batchTransport.sendNow().then((_) => sent = true));
+        await Future<void>.delayed(Duration.zero);
+        expect(sent, isFalse);
+
+        slowSend.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(sent, isTrue);
+      }
+
+      test('with batching off', () async {
+        final batchTransport = create(BatchConfig(enabled: false));
+        batchTransport.addEvent(Event('device.app.lifecycle'));
+        verify(() => slowTransport.send(any())).called(1);
+        expect(batchTransport.payloadSize(), 0);
+
+        await expectSendNowWaits(batchTransport);
+      });
+
+      test('when the last event filled the batch', () async {
+        final batchTransport = create(
+          BatchConfig(
+            enabled: true,
+            sendTimeout: const Duration(seconds: 10),
+            payloadItemLimit: 2,
+          ),
+        );
+        batchTransport
+          ..addEvent(Event('test_event'))
+          ..addEvent(Event('device.app.lifecycle'));
+        verify(() => slowTransport.send(any())).called(1);
+        expect(batchTransport.payloadSize(), 0);
+
+        await expectSendNowWaits(batchTransport);
+      });
+
+      test('when the interval sent it', () {
+        fakeAsync((async) {
+          // Created in the fake zone, so flushMicrotasks runs its callbacks.
+          final intervalSend = Completer<void>();
+          when(
+            () => slowTransport.send(any()),
+          ).thenAnswer((_) => intervalSend.future);
+          final batchTransport = create(
+            BatchConfig(
+              enabled: true,
+              sendTimeout: const Duration(seconds: 10),
+              payloadItemLimit: 100,
+            ),
+          );
+          batchTransport.addEvent(Event('device.app.lifecycle'));
+          async.elapse(const Duration(seconds: 10));
+          verify(() => slowTransport.send(any())).called(1);
+
+          var sent = false;
+          unawaited(batchTransport.sendNow().then((_) => sent = true));
+          async.flushMicrotasks();
+          expect(sent, isFalse);
+
+          intervalSend.complete();
+          async.flushMicrotasks();
+          expect(sent, isTrue);
+        });
+      });
     });
 
     test('resetPayload should clear all items', () {

@@ -4,6 +4,7 @@ import 'dart:developer';
 import 'package:dartypod/dartypod.dart';
 import 'package:faro/src/core/pod.dart';
 import 'package:faro/src/models/event.dart';
+import 'package:faro/src/native_platform_interaction/faro_native_methods.dart';
 import 'package:faro/src/session/session_activity_kind.dart';
 import 'package:faro/src/session/session_manager.dart';
 import 'package:faro/src/transport/batch_transport.dart';
@@ -46,20 +47,31 @@ enum AppLifecyclePlatform {
 /// refreshes it.
 ///
 /// A `background` event sends the open batch at once: the app may be
-/// suspended, frozen or killed before the next interval.
+/// suspended, frozen or killed before the next interval. On iOS the plugin
+/// holds a background task for it, and the integration reports when every
+/// transport has finished with every batch sent so far, so the task can end.
 class AppLifecycleIntegration implements Disposable {
   /// Creates an integration that reads the native lifecycle stream.
+  ///
+  /// [reportBackgroundFlush] tells iOS that every batch sent up to the
+  /// `background` record observed at the given time has been handed off.
   AppLifecycleIntegration({
     required TelemetryRouter telemetryRouter,
     required SessionManager sessionManager,
     BatchTransportResolver? transportResolver,
     Stream<Object?> Function()? openStream,
+    Future<void> Function(int timestampMillis)? reportBackgroundFlush,
   }) : _telemetryRouter = telemetryRouter,
        _sessionManager = sessionManager,
        _transportResolver = transportResolver ?? (() => null),
        _openStream =
            openStream ??
-           (() => const EventChannel(channelName).receiveBroadcastStream());
+           (() => const EventChannel(channelName).receiveBroadcastStream()),
+       _reportBackgroundFlush =
+           reportBackgroundFlush ??
+           ((timestampMillis) => FaroNativeMethods().backgroundFlushFinished(
+             timestampMillis: timestampMillis,
+           ));
 
   /// The event channel the native side streams lifecycle states on.
   static const channelName = 'faro/app_lifecycle';
@@ -77,6 +89,7 @@ class AppLifecycleIntegration implements Disposable {
   final SessionManager _sessionManager;
   final BatchTransportResolver _transportResolver;
   final Stream<Object?> Function() _openStream;
+  final Future<void> Function(int timestampMillis) _reportBackgroundFlush;
   StreamSubscription<Object?>? _subscription;
   AppLifecyclePlatform? _platform;
   String? _lastState;
@@ -140,7 +153,36 @@ class AppLifecycleIntegration implements Disposable {
       skipBuffer: true,
     );
     if (state == backgroundState) {
-      _transportResolver()?.sendNow();
+      unawaited(_sendAfterBackground(platform, observedAt));
+    }
+  }
+
+  /// Sends the open batch and waits for every batch sent so far, then on iOS
+  /// reports it, even when sending failed, so the background task held for
+  /// this `background` ends.
+  Future<void> _sendAfterBackground(
+    AppLifecyclePlatform platform,
+    DateTime observedAt,
+  ) async {
+    try {
+      await _transportResolver()?.sendNow();
+    } catch (error) {
+      log(
+        'Faro: sending the batch after background failed '
+        '(${error.runtimeType}).',
+      );
+    }
+    if (platform != AppLifecyclePlatform.ios) {
+      return;
+    }
+    try {
+      await _reportBackgroundFlush(observedAt.millisecondsSinceEpoch);
+    } catch (error) {
+      // iOS ends the task itself when its time runs out.
+      log(
+        'Faro: reporting the background flush failed '
+        '(${error.runtimeType}).',
+      );
     }
   }
 

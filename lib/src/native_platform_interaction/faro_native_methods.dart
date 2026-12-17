@@ -70,4 +70,13 @@ class FaroNativeMethods {
   Future<Map<String, dynamic>?> getProbedDeviceState() {
     return FaroSdkPlatform.instance.getProbedDeviceState();
   }
+
+  /// Tells iOS that every batch sent up to the `background` lifecycle record
+  /// observed at [timestampMillis] has been handed off, so it can end the
+  /// background task it holds for that record.
+  Future<void> backgroundFlushFinished({required int timestampMillis}) {
+    return FaroSdkPlatform.instance.backgroundFlushFinished(
+      timestampMillis: timestampMillis,
+    );
+  }
 }

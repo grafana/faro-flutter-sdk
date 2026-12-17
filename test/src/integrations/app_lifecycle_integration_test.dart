@@ -188,6 +188,7 @@ void main() {
 
     test('a background sends the open batch at once', () async {
       final transport = _MockBatchTransport();
+      when(transport.sendNow).thenAnswer((_) async {});
       final flushing = AppLifecycleIntegration(
         telemetryRouter: router,
         sessionManager: sessionManager,
@@ -205,6 +206,80 @@ void main() {
       await send([record('background', 3)]);
       verify(transport.sendNow).called(1);
       expect(log.last, 'event background');
+    });
+
+    group('on iOS, reports when the flush after a background is done', () {
+      late _MockBatchTransport transport;
+      late List<int> reports;
+
+      AppLifecycleIntegration start({
+        BatchTransport? Function()? transportResolver,
+        Future<void> Function(int)? report,
+        AppLifecyclePlatform platform = AppLifecyclePlatform.ios,
+      }) {
+        final started = AppLifecycleIntegration(
+          telemetryRouter: router,
+          sessionManager: sessionManager,
+          transportResolver: transportResolver ?? () => transport,
+          openStream: () => native.stream,
+          reportBackgroundFlush:
+              report ?? (timestampMillis) async => reports.add(timestampMillis),
+        )..start(platform);
+        addTearDown(started.dispose);
+        return started;
+      }
+
+      setUp(() {
+        transport = _MockBatchTransport();
+        reports = [];
+      });
+
+      test('after every transport has the batch', () async {
+        final flushed = Completer<void>();
+        when(transport.sendNow).thenAnswer((_) => flushed.future);
+        start();
+
+        await send([
+          record('active', 1, isStartingState: true),
+          record('inactive', 2),
+          record('background', 3),
+        ]);
+        expect(reports, isEmpty);
+
+        flushed.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(reports, [3]);
+      });
+
+      test('when there is no transport', () async {
+        start(transportResolver: () => null);
+        await send([record('background', 4)]);
+        expect(reports, [4]);
+      });
+
+      test('when the flush fails', () async {
+        when(transport.sendNow).thenAnswer((_) async => throw StateError(''));
+        start();
+        await send([record('background', 5)]);
+        expect(reports, [5]);
+      });
+
+      test('without throwing when the report fails', () async {
+        when(transport.sendNow).thenAnswer((_) async {});
+        start(
+          report: (_) async => throw PlatformException(code: 'NATIVE_ERROR'),
+        );
+        await send([record('background', 6)]);
+        verify(transport.sendNow).called(1);
+      });
+
+      test('not on Android', () async {
+        when(transport.sendNow).thenAnswer((_) async {});
+        start(platform: AppLifecyclePlatform.android);
+        await send([record('background', 7)]);
+        verify(transport.sendNow).called(1);
+        expect(reports, isEmpty);
+      });
     });
 
     test('ignores malformed records', () async {

@@ -97,4 +97,12 @@ class MethodChannelFaroSdk extends FaroSdkPlatform {
       'getProbedDeviceState',
     );
   }
+
+  @override
+  Future<void> backgroundFlushFinished({required int timestampMillis}) {
+    return methodChannel.invokeMethod<void>(
+      'backgroundFlushFinished',
+      <String, dynamic>{'timestampMillis': timestampMillis},
+    );
+  }
 }

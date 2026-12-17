@@ -8,6 +8,7 @@ public class FaroPlugin: NSObject, FlutterPlugin {
   private static let sessionPersistenceOwnerLock = NSLock()
   private static var sessionPersistenceOwnerClaimed = false
   private var ownsSessionPersistence = false
+  private let appLifecycleTracker: AppLifecycleTracker
   private var crashReportingIntegration: CrashReportingIntegration?
   private let crashReportQueue = DispatchQueue(
     label: "com.grafana.faro.crash-report",
@@ -18,6 +19,15 @@ public class FaroPlugin: NSObject, FlutterPlugin {
     label: "com.grafana.faro.process-vitals",
     qos: .utility
   )
+
+  public override convenience init() {
+    self.init(appLifecycleTracker: .shared)
+  }
+
+  init(appLifecycleTracker: AppLifecycleTracker) {
+    self.appLifecycleTracker = appLifecycleTracker
+    super.init()
+  }
 
   public static func register(with registrar: FlutterPluginRegistrar) {
     // First thing the SDK does. iOS clears the prewarm flag once the app has
@@ -153,6 +163,14 @@ public class FaroPlugin: NSObject, FlutterPlugin {
                 ])
             case "getDeviceMetadata":
                 result(DeviceMetadata.current())
+            case "backgroundFlushFinished":
+                let arguments = call.arguments as? [String: Any]
+                if let timestamp = arguments?["timestampMillis"] as? NSNumber {
+                    appLifecycleTracker.backgroundFlushFinished(
+                        timestampMillis: timestamp.int64Value
+                    )
+                }
+                result(nil)
             default:
                 result(FlutterMethodNotImplemented);
         }

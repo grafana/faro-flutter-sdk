@@ -19,7 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the Reference docs for details.
 - **Going to the background sends the open batch at once.** Telemetry recorded
   just before the app is suspended or killed, including the `background` event,
-  no longer waits for the next batch interval.
+  no longer waits for the next batch interval. **On iOS the app keeps running
+  in the background until every batch sent so far is handed off**, for as long
+  as iOS allows. See the Reference docs for details.
 
 ## [0.20.0] - 2026-12-08
 
