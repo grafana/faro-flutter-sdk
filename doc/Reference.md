@@ -1269,10 +1269,21 @@ attribute names:
 | `eventStart`, `eventEnd` (epoch milliseconds) | Start and end timestamps of the HTTP span in Tempo |
 | `trace_id`, `span_id` | `trace.trace_id`, `trace.span_id` (the event's trace context) |
 
-In Loki, change the event filter from `event_name="http_request"` to
-`event_name="faro.tracing.fetch"`, then update every event attribute field the
-query reads to the new name from the table, for example `http.status_code`
-instead of `status_code`.
+In Loki, `event_name` is structured metadata. Select the stream with
+`app_id` (and `kind="event"` when that label is present), then filter
+`event_name="faro.tracing.fetch"`.
+
+Event attributes are stored with an `event_data_` prefix, and `.` is
+normalized to `_`. `status_code` (`event_data_status_code`) is now
+`event_data_http_status_code`. The same prefix applies to
+`event_data_http_method`, `event_data_http_url`,
+`event_data_http_request_size`, `event_data_http_response_size`, and
+`event_data_http_content_type`. `duration` (`event_data_duration`,
+milliseconds) is now `event_data_duration_ns`.
+
+`trace_id` and `span_id` are no longer event attributes. Query `traceID`
+and `spanID` (also stored as `trace_id` and `span_id`). `eventStart` and
+`eventEnd` are not on the log line; use the HTTP span timestamps in Tempo.
 
 The `faro.tracing.fetch` event also adds attributes the legacy event never had,
 such as `http.host`, `http.scheme`, `http.user_agent` and `error.type`. Failed
