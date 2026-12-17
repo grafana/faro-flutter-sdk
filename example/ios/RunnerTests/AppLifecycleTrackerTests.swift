@@ -133,6 +133,33 @@ struct AppLifecycleTrackerTests {
     #expect(states(live) == ["active"])
   }
 
+  @Test("a change queued for a cancelled listener isn't sent")
+  func queuedChangeForACancelledListener() async {
+    let center = NotificationCenter()
+    let tracker = makeTracker(center: center, state: .inactive)
+    tracker.start()
+    let handler = AppLifecycleStreamHandler(tracker: tracker)
+    var first: [AppLifecycleTracker.Record] = []
+    var second: [AppLifecycleTracker.Record] = []
+    _ = handler.onListen(withArguments: nil) { first.append($0 as! AppLifecycleTracker.Record) }
+
+    // A change off the main thread is queued to the main thread, and the
+    // listener is replaced before it runs: the main thread waits here.
+    let posted = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+      center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+      posted.signal()
+    }
+    posted.wait()
+    _ = handler.onCancel(withArguments: nil)
+    _ = handler.onListen(withArguments: nil) { second.append($0 as! AppLifecycleTracker.Record) }
+    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+
+    #expect(states(first) == ["inactive"])
+    #expect(second.isEmpty)
+    _ = handler.onCancel(withArguments: nil)
+  }
+
   @Test("starting twice observes once")
   func startIsIdempotent() {
     let center = NotificationCenter()

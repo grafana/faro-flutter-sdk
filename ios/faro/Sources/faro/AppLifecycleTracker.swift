@@ -220,14 +220,19 @@ final class AppLifecycleStreamHandler: NSObject, FlutterStreamHandler {
     eventSink events: @escaping FlutterEventSink
   ) -> FlutterError? {
     stop()
+    // Set before any change reaches `send`: a change from another thread is
+    // queued behind this call on the main thread.
+    var subscriptionId: UUID?
     let (id, records) = tracker.addListener { [weak self] record in
       let send = {
-        // Drop a change queued for a cancelled listener.
-        guard let self, self.listenerId != nil else { return }
+        // Drop a change queued for a cancelled listener, even after a new
+        // listener has taken its place.
+        guard let self, let subscriptionId, self.listenerId == subscriptionId else { return }
         events(record)
       }
       if Thread.isMainThread { send() } else { DispatchQueue.main.async(execute: send) }
     }
+    subscriptionId = id
     listenerId = id
     records.forEach { events($0) }
     return nil
