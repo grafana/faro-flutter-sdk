@@ -242,6 +242,57 @@ void main() {
         },
       );
     }
+
+    testWidgets(
+      'skips tracking when the hit test fails after Flutter routed the tap',
+      (tester) async {
+        const probeKey = Key('hit-test-failure');
+        var taps = 0;
+        await tester.pumpWidget(
+          FaroUserInteractionWidget(
+            child: MaterialApp(
+              home: Scaffold(
+                body: Center(
+                  child: _GeometryProbe(
+                    key: probeKey,
+                    child: ElevatedButton(
+                      onPressed: () => taps++,
+                      child: const Text('Visible action'),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final probe = tester.renderObject<_RenderGeometryProbe>(
+          find.byKey(probeKey),
+        );
+
+        // Flutter hit tests on pointer down and routes the up event along
+        // that path, so only the tracker's own hit test on pointer up fails.
+        final gesture = await tester.startGesture(
+          tester.getCenter(find.text('Visible action')),
+        );
+        probe.failure = _GeometryFailure.hitTest;
+        try {
+          await gesture.up();
+        } finally {
+          probe.failure = null;
+        }
+        await tester.pump();
+
+        expect(tester.takeException(), isNull);
+        expect(taps, 1);
+        verifyNever(
+          () => mockFaro.pushEvent(
+            'user_interaction',
+            attributes: any(named: 'attributes'),
+          ),
+        );
+      },
+    );
   });
 
   group('FaroUserInteractionWidget covered routes:', () {
