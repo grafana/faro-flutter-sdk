@@ -989,6 +989,40 @@ void main() {
           expect((await storedSeededSession()).dynamicDeviceState, isNull);
         });
 
+        test(
+          'init reads the Android crash and sends the stored state',
+          () async {
+            await seedWithDeviceState();
+            stubAndroidCrash();
+            // Not accepted, so the SDK writes nothing to the store after the
+            // send, and this test never touches the file while it is written.
+            when(
+              () => mockFaroTransport.sendHistoricalAcknowledged(any()),
+            ).thenAnswer((_) async => false);
+
+            await Faro().init(
+              optionsConfiguration: createConfig(enableCrashReporting: true),
+            );
+            await untilCalled(
+              () => mockFaroTransport.sendHistoricalAcknowledged(any()),
+            );
+
+            verify(() => mockFaroNativeMethods.getCrashReport()).called(1);
+            final payload =
+                verify(
+                      () => mockFaroTransport.sendHistoricalAcknowledged(
+                        captureAny(),
+                      ),
+                    ).captured.single
+                    as Map<String, dynamic>;
+            expect(payload['meta']['session']['id'], 'persisted-session');
+            expect(
+              payload['meta']['device'],
+              containsPair('battery_level', 12),
+            );
+          },
+        );
+
         test('stays stored when the crash is not accepted', () async {
           await seedWithDeviceState();
           stubAndroidCrash();
