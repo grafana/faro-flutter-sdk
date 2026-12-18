@@ -28,13 +28,14 @@ import UIKit
 /// `background` is given a task in its place, or when iOS runs out of time. If
 /// iOS gives a later `background` no task, the one held covers it instead.
 ///
-/// A `background` recorded before the first listener attaches, such as the
-/// starting state of a launch into the background, holds a task too, for the
-/// listener that will get it. That task ends after `firstListenerGrace` if no
-/// listener has attached by then. If it ends that way, or runs out, in the
-/// background before any listener has attached, and `foreground` or `active`
-/// has been recorded, later records that nobody receives hold none, so an app
-/// where Dart never listens doesn't keep running each time it goes to the
+/// A `background` recorded while no listener is attached, such as the starting
+/// state of a launch into the background or a change after every engine has
+/// stopped listening, holds a task too, for the next listener, which gets it.
+/// That task ends after `listenerGrace` if no listener has received the record
+/// by then. If it ends that way, or runs out, in the background before a
+/// listener received it, and `foreground` or `active` has been recorded, later
+/// records that nobody receives hold none until a listener attaches, so an app
+/// where Dart doesn't listen doesn't keep running each time it goes to the
 /// background. A grace period that ends in the foreground, as after a
 /// scene-based launch, or before either was recorded, as in a launch into the
 /// background whose engine doesn't start Faro, only ends the task.
@@ -57,12 +58,12 @@ final class AppLifecycleTracker {
   /// Bounds the records kept for a listener that has not attached yet.
   static let maxRecords = 64
 
-  /// How long a task held for a record nobody has received waits for the
-  /// first listener. A background cold start usually has Dart listening within
-  /// a few seconds; if nothing listens by then, Dart likely never will, as in
-  /// a push handler's engine that doesn't start Faro, and the app shouldn't
-  /// keep running for the rest of the ~30 s iOS allows.
-  static let firstListenerGrace: TimeInterval = 10
+  /// How long a task held for a record nobody has received waits for a
+  /// listener. A background cold start usually has Dart listening within a few
+  /// seconds; if nothing listens by then, Dart likely won't, as in a push
+  /// handler's engine that doesn't start Faro, and the app shouldn't keep
+  /// running for the rest of the ~30 s iOS allows.
+  static let listenerGrace: TimeInterval = 10
 
   /// The process tracker, started by `FaroPlugin.register(with:)`.
   static let shared = AppLifecycleTracker()
@@ -102,11 +103,10 @@ final class AppLifecycleTracker {
   private var lastState: State?
   private var lastTimestampMillis: Int64?
   private var isStarted = false
-  /// Whether a listener has attached in this process.
-  private var hasHadListener = false
   /// Whether a task held for a record nobody had received ended in the
-  /// background, by running out or after `firstListenerGrace`, before any
-  /// listener attached and after `foreground` or `active` was recorded.
+  /// background, by running out or after `listenerGrace`, before a listener
+  /// received the record and after `foreground` or `active` was recorded. A
+  /// listener attaching clears it.
   private var waitedForListenerInVain = false
   /// Whether the app has been `foreground` or `active` in this process.
   /// Until then, as in a launch into the background, Dart may not start
@@ -207,7 +207,7 @@ final class AppLifecycleTracker {
     locked {
       let id = UUID()
       listeners[id] = listener
-      hasHadListener = true
+      waitedForListenerInVain = false
       defer { pending = [] }
       return (id, pending)
     }
@@ -294,27 +294,33 @@ final class AppLifecycleTracker {
     }
     if let replaced { backgroundTasks.end(replaced) }
     if isHeld, waitsForListener {
-      scheduleAfter(Self.firstListenerGrace) { [weak self] in
-        self?.endHeldTask { task, listenerAttached in
-          task.timestampMillis == timestampMillis && !listenerAttached
+      scheduleAfter(Self.listenerGrace) { [weak self] in
+        self?.endHeldTask { task, isReceived in
+          task.timestampMillis == timestampMillis && !isReceived
         }
       }
     }
   }
 
   /// Ends the held task if `matches` it, given whether a listener has
-  /// attached: when iOS runs out of time for it, or when the grace period of
-  /// the record it is held for is over and no listener has attached. A task
-  /// that waited in vain for the first listener while the app was in the
-  /// background, after `foreground` or `active` was recorded, means later
-  /// records nobody receives hold none. In the foreground, as after a
-  /// scene-based launch, it isn't needed, and before either was recorded Dart
-  /// may still start listening once the user opens the app.
+  /// received its record: when iOS runs out of time for it, or when the grace
+  /// period of the record it is held for is over and nobody has received it.
+  /// A received record's task waits for that listener's report, as for a
+  /// record delivered live. A task that waited in vain for a listener while
+  /// the app was in the background, after `foreground` or `active` was
+  /// recorded, means later records nobody receives hold none until a listener
+  /// attaches. In the foreground, as after a scene-based launch, it isn't
+  /// needed, and before either was recorded Dart may still start listening
+  /// once the user opens the app.
   private func endHeldTask(where matches: (HeldTask, Bool) -> Bool) {
     let ended: UIBackgroundTaskIdentifier? = locked {
-      guard let task = heldTask, matches(task, hasHadListener) else { return nil }
+      guard let task = heldTask else { return nil }
+      let isReceived = !pending.contains { entry in
+        entry[Self.timestampKey] as? Int64 == task.timestampMillis
+      }
+      guard matches(task, isReceived) else { return nil }
       heldTask = nil
-      if task.waitsForListener && !hasHadListener && hasBeenInForeground
+      if task.waitsForListener && !isReceived && hasBeenInForeground
         && lastState == .background
       {
         waitedForListenerInVain = true
@@ -353,7 +359,7 @@ final class AppLifecycleTracker {
         pending.removeFirst(pending.count - Self.maxRecords)
       }
     }
-    let expectsListener = !hasHadListener && !waitedForListenerInVain
+    let expectsListener = !waitedForListenerInVain
     return Recorded(
       state: state,
       entry: entry,

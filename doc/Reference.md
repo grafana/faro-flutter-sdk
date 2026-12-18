@@ -796,22 +796,23 @@ doesn't wait for the next batch interval. On iOS the plugin holds a
 `UIApplication` background task from each `background` until every transport has
 finished with every batch sent so far, including one that was already on its
 way, so the app isn't suspended first. That includes a `background` recorded
-before Faro listens, as when the app launches into the background or the user
-leaves during startup: the task is begun when the state is recorded and ends
-once Faro has received the state and sent the batch. The task ends after 10
-seconds if Faro still isn't listening. If it ends that way, or runs out, while
-the app is in the background and before Faro listens, after the app has been in
-the foreground, later `background` notifications hold none until Faro does. A
-launch into the background that ends this way, as when a push handler's engine
-doesn't start Faro, still holds a task after the user opens the app. If iOS
-gives a later `background` no task, the one held covers it. With offline storage
-on, the collector has finished once a batch is saved, and it is delivered from
-storage; without it, once the collector has answered. If iOS runs out of
-background time first, it ends the task and a send may not complete. When more
-than one engine sends lifecycle events, the task lasts until each of them has
-finished; an engine that stops listening before then leaves the task to end when
-iOS runs out of time. Android sends the batches without a background task, and
-app extensions hold none.
+while Faro isn't listening, as when the app launches into the background, the
+user leaves during startup, or a push handler's engine that started Faro has
+finished: the task is begun when the state is recorded and ends once Faro has
+received the state and sent the batch. The task ends after 10 seconds if no
+engine has received the state by then. If it ends that way, or runs out, while
+the app is in the background and before an engine received the state, after the
+app has been in the foreground, later `background` notifications hold none until
+Faro listens again. A launch into the background that ends this way, as when a
+push handler's engine doesn't start Faro, still holds a task after the user
+opens the app. If iOS gives a later `background` no task, the one held covers
+it. With offline storage on, the collector has finished once a batch is saved,
+and it is delivered from storage; without it, once the collector has answered.
+If iOS runs out of background time first, it ends the task and a send may not
+complete. When more than one engine sends lifecycle events, the task lasts until
+each of them has finished; an engine that stops listening before then leaves the
+task to end when iOS runs out of time. Android sends the batches without a
+background task, and app extensions hold none.
 
 Use `startUserAction` when application work should explicitly keep a session
 active. Network work refreshes inactivity only when its span is linked to that

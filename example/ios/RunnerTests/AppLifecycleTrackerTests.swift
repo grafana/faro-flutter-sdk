@@ -385,8 +385,8 @@ struct AppLifecycleTrackerTests {
     #expect(tasks.ended == tasks.ids)
   }
 
-  @Test("a task waiting for a first listener ends after the grace period")
-  func firstListenerGraceEndsTheTask() {
+  @Test("a task waiting for a listener ends after the grace period")
+  func listenerGraceEndsTheTask() {
     let center = NotificationCenter()
     let tasks = FakeBackgroundTasks()
     let scheduler = FakeScheduler()
@@ -395,7 +395,7 @@ struct AppLifecycleTrackerTests {
     )
     tracker.start()
     #expect(tasks.ids.count == 1)
-    #expect(scheduler.delays == [AppLifecycleTracker.firstListenerGrace])
+    #expect(scheduler.delays == [AppLifecycleTracker.listenerGrace])
 
     scheduler.runAll()
     #expect(tasks.ended == tasks.ids)
@@ -540,13 +540,20 @@ struct AppLifecycleTrackerTests {
     let tracker = makeTracker(center: center, state: .active, backgroundTasks: tasks)
     tracker.start()
     center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-    _ = tracker.addListener { _ in }
+    let (id, _) = tracker.addListener { _ in }
     tasks.expire(0)
     #expect(tasks.ended == tasks.ids)
 
     center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
     center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
     #expect(tasks.ids.count == 2)
+
+    // Dart was listening, so once it leaves, a background still waits for
+    // the next listener.
+    tracker.removeListener(id)
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 3)
   }
 
   @Test("a background recorded before Dart listens holds a task until its replay is sent")
@@ -602,8 +609,8 @@ struct AppLifecycleTrackerTests {
     #expect(tasks.ids.count == 2)
   }
 
-  @Test("no task while nobody listens after the last listener left")
-  func noTaskAfterTheListenersLeft() {
+  @Test("after the last listener left, a background holds a task for the next one")
+  func taskAfterTheListenersLeft() throws {
     let center = NotificationCenter()
     let tasks = FakeBackgroundTasks()
     let tracker = makeTracker(center: center, state: .active, backgroundTasks: tasks)
@@ -611,9 +618,153 @@ struct AppLifecycleTrackerTests {
     let (id, _) = tracker.addListener { _ in }
     tracker.removeListener(id)
     center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-    #expect(tasks.ids.isEmpty)
-    #expect(states(tracker.addListener { _ in }.1) == ["background"])
+    #expect(tasks.ids.count == 1)
+
+    let replay = tracker.addListener { _ in }.1
+    #expect(states(replay) == ["background"])
+    #expect(tasks.ended.isEmpty)
+    tracker.backgroundFlushFinished(timestampMillis: try #require(timestamp(replay.last)))
+    #expect(tasks.ended == tasks.ids)
   }
+
+  @Test("after a background launch's engine stops listening, leaving before Faro listens again holds a task")
+  func taskAfterABackgroundEngineLeft() throws {
+    let center = NotificationCenter()
+    let tasks = FakeBackgroundTasks()
+    let scheduler = FakeScheduler()
+    let tracker = makeTracker(
+      center: center, state: .background, backgroundTasks: tasks, scheduler: scheduler
+    )
+    tracker.start()
+
+    // A push handler's engine starts Faro, sends the starting state, and
+    // finishes.
+    let (pushEngine, pushReplay) = tracker.addListener { _ in }
+    tracker.backgroundFlushFinished(timestampMillis: try #require(timestamp(pushReplay.first)))
+    tracker.removeListener(pushEngine)
+    scheduler.runAll()
+    #expect(tasks.ended == tasks.ids)
+
+    // The user opens the app, then leaves before the app's engine starts
+    // Faro.
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    center.post(name: UIApplication.willResignActiveNotification, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 2)
+
+    let replay = tracker.addListener { _ in }.1
+    #expect(states(replay) == ["foreground", "active", "inactive", "background"])
+    #expect(tasks.ended.count == 1)
+    tracker.backgroundFlushFinished(timestampMillis: try #require(timestamp(replay.last)))
+    #expect(tasks.ended == tasks.ids)
+  }
+
+  @Test("after the last listener left, a wait in vain stops later tasks until a listener attaches")
+  func waitInVainAfterTheListenersLeft() {
+    let center = NotificationCenter()
+    let tasks = FakeBackgroundTasks()
+    let scheduler = FakeScheduler()
+    let tracker = makeTracker(
+      center: center, state: .active, backgroundTasks: tasks, scheduler: scheduler
+    )
+    tracker.start()
+    let (first, _) = tracker.addListener { _ in }
+    tracker.removeListener(first)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    scheduler.runAll()
+    #expect(tasks.ended == tasks.ids)
+
+    // Nobody listens any more, so the app doesn't keep running each time.
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 1)
+
+    // An engine that attaches and leaves again means Dart may come back, so
+    // the next background waits for it.
+    let (second, _) = tracker.addListener { _ in }
+    tracker.removeListener(second)
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 2)
+  }
+
+  @Test("after the last listener left, a task that runs out unreceived stops later tasks until a listener attaches")
+  func expiryAfterTheListenersLeft() throws {
+    let center = NotificationCenter()
+    let tasks = FakeBackgroundTasks()
+    let tracker = makeTracker(center: center, state: .active, backgroundTasks: tasks)
+    tracker.start()
+    let (first, _) = tracker.addListener { _ in }
+    tracker.removeListener(first)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    try #require(tasks.ids.count == 1)
+    tasks.expire(0)
+    #expect(tasks.ended == tasks.ids)
+
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 1)
+
+    _ = tracker.addListener { _ in }
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 2)
+  }
+
+  @Test("a replayed background's task waits for its report after the listener leaves")
+  func replayedTaskWaitsAfterTheListenerLeft() throws {
+    let center = NotificationCenter()
+    let tasks = FakeBackgroundTasks()
+    let scheduler = FakeScheduler()
+    let tracker = makeTracker(
+      center: center, state: .active, backgroundTasks: tasks, scheduler: scheduler
+    )
+    tracker.start()
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    let (id, replay) = tracker.addListener { _ in }
+    tracker.removeListener(id)
+
+    // Dart cancelled while its flush was on its way, as when Faro resets.
+    scheduler.runAll()
+    #expect(tasks.ended.isEmpty)
+    tracker.backgroundFlushFinished(timestampMillis: try #require(timestamp(replay.last)))
+    #expect(tasks.ended == tasks.ids)
+
+    // The record was received, so the wait wasn't in vain.
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 2)
+  }
+
+  @Test("after a background launch's engine stops listening, a wait in vain once the app was shown stops later tasks")
+  func waitInVainAfterABackgroundEngineLeft() throws {
+    let center = NotificationCenter()
+    let tasks = FakeBackgroundTasks()
+    let scheduler = FakeScheduler()
+    let tracker = makeTracker(
+      center: center, state: .background, backgroundTasks: tasks, scheduler: scheduler
+    )
+    tracker.start()
+    let (pushEngine, pushReplay) = tracker.addListener { _ in }
+    tracker.backgroundFlushFinished(timestampMillis: try #require(timestamp(pushReplay.first)))
+    tracker.removeListener(pushEngine)
+
+    // The user opens the app and leaves, and the app's engine never starts
+    // Faro.
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    center.post(name: UIApplication.willResignActiveNotification, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 2)
+    scheduler.runAll()
+    #expect(tasks.ended == tasks.ids)
+
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 2)
+  }
+
 
   @Test("with two listeners, the task ends once both have reported")
   func taskWaitsForEveryListener() throws {
