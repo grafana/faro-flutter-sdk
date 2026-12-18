@@ -12,6 +12,7 @@ export './src/faro_router_tracker.dart' show FaroRouterTracker;
 export './src/faro_user_interaction_widget.dart';
 export './src/integrations/http_tracking_client.dart' show FaroHttpOverrides;
 export './src/models/models.dart';
+export './src/navigation/frame_visits/frame_visits.dart' show FaroFrameBinding;
 export './src/offline_transport/offline_transport.dart' show OfflineTransport;
 export './src/session/sampling_context.dart';
 export './src/tracing/faro_span_context.dart';

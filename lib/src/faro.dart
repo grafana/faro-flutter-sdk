@@ -22,6 +22,7 @@ import 'package:faro/src/integrations/native_integration.dart';
 import 'package:faro/src/integrations/on_error_integration.dart';
 import 'package:faro/src/models/models.dart';
 import 'package:faro/src/native_platform_interaction/faro_native_methods.dart';
+import 'package:faro/src/navigation/frame_visits/frame_visits.dart';
 import 'package:faro/src/offline_transport/collector_outbox.dart';
 import 'package:faro/src/offline_transport/internet_connectivity_service.dart';
 import 'package:faro/src/offline_transport/offline_transport.dart';
@@ -80,11 +81,14 @@ class Faro {
   /// Set data collection enabled/disabled.
   /// This setting will be automatically persisted across app restarts.
   set enableDataCollection(bool enable) {
+    final changed = enable != enableDataCollection;
     if (enable) {
       _dataCollectionPolicy?.enable();
+      if (changed) FrameVisits.restart();
       unawaited(_replayOutbox());
     } else {
       _dataCollectionPolicy?.disable();
+      FrameVisits.suspend();
       final outbox = _outbox;
       if (outbox != null) {
         unawaited(outbox.discardCachedData());
@@ -343,7 +347,8 @@ class Faro {
         memusage: optionsConfiguration.memoryUsageVitals,
         cpuusage: optionsConfiguration.cpuUsageVitals,
         anr: optionsConfiguration.anrTracking,
-        refreshrate: optionsConfiguration.refreshRateVitals,
+        refreshrate:
+            optionsConfiguration.refreshRateVitals && !FrameVisits.enabled,
         setSendUsageInterval: optionsConfiguration.fetchVitalsInterval,
       );
     }
@@ -500,6 +505,7 @@ class Faro {
 
     if (startsNewSamplingWindow) {
       _restartSamplingForNewSession();
+      FrameVisits.restart();
     }
 
     // Lifecycle events bypass user-action buffering and never count as
@@ -683,6 +689,7 @@ class Faro {
   }
 
   Future<void> _tearDownForReset() async {
+    FrameVisits.detach();
     await _outbox?.dispose();
     _outbox = null;
     _optedOutBeforeOutbox = false;
@@ -804,6 +811,8 @@ class Faro {
 
   /// Applies user JSON to meta.
   void _applyUserMeta(Map<String, dynamic> userJson) {
+    // A period that straddles a login or logout has no single owner.
+    FrameVisits.restart();
     _instance.meta = Meta.fromJson({
       ..._instance.meta.toJson(),
       'user': userJson,

@@ -11,6 +11,7 @@ import 'package:faro/src/core/pod.dart';
 import 'package:faro/src/data_collection_policy.dart';
 import 'package:faro/src/faro.dart';
 import 'package:faro/src/integrations/http_url_redaction_policy.dart';
+import 'package:faro/src/integrations/native_integration.dart';
 import 'package:faro/src/models/models.dart';
 import 'package:faro/src/native_platform_interaction/faro_native_methods.dart';
 import 'package:faro/src/offline_transport/collector_outbox.dart';
@@ -24,6 +25,7 @@ import 'package:faro/src/transport/batch_transport.dart';
 import 'package:faro/src/transport/delivery_result.dart';
 import 'package:faro/src/transport/faro_base_transport.dart';
 import 'package:faro/src/transport/faro_transport.dart';
+import 'package:faro/src/user_actions/telemetry_router.dart';
 import 'package:faro/src/util/constants.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -227,6 +229,64 @@ void main() {
         expect(effectiveNames(), isNot(contains('customer_code')));
       },
     );
+
+    for (final enabled in [true, false]) {
+      test(
+        'without the frame binding, respect refreshRateVitals=$enabled',
+        () async {
+          Faro().mobilePlatformResolver = () => true;
+          pod.overrideProvider(
+            nativeIntegrationProvider,
+            (_) => NativeIntegration(
+              telemetryRouter: pod.resolve(telemetryRouterProvider),
+              isAndroid: true,
+            ),
+          );
+          addTearDown(() => pod.removeOverride(nativeIntegrationProvider));
+          when(
+            () => mockFaroNativeMethods.initFrameMonitoring(
+              enabled: any(named: 'enabled'),
+            ),
+          ).thenAnswer((_) async {});
+          await Faro().init(
+            optionsConfiguration: FaroConfig(
+              appName: appName,
+              appEnv: appEnv,
+              apiKey: apiKey,
+              collectorUrl: null,
+              refreshRateVitals: enabled,
+              enableFlutterFrameReporting: true,
+              cpuUsageVitals: false,
+              memoryUsageVitals: false,
+              persistSession: false,
+            ),
+          );
+          verify(
+            () => mockFaroNativeMethods.initFrameMonitoring(enabled: enabled),
+          ).called(1);
+          if (!enabled) return;
+          for (final method in ['onSlowFrames', 'onFrozenFrame']) {
+            await TestDefaultBinaryMessengerBinding
+                .instance
+                .defaultBinaryMessenger
+                .handlePlatformMessage(
+                  'faro',
+                  const StandardMethodCodec().encodeMethodCall(
+                    MethodCall(method, 1),
+                  ),
+                  (_) {},
+                );
+          }
+          final measurements = verify(
+            () => mockBatchTransport.addMeasurement(captureAny()),
+          ).captured.cast<Measurement>();
+          expect(measurements.map((m) => m.type), [
+            'app_frames_rate',
+            'app_frozen_frame',
+          ]);
+        },
+      );
+    }
 
     test('init called with no error', () async {
       TestWidgetsFlutterBinding.ensureInitialized();

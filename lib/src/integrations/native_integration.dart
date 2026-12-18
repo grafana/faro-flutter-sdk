@@ -10,6 +10,7 @@ import 'package:faro/src/integrations/process_vitals.dart';
 import 'package:faro/src/models/event.dart';
 import 'package:faro/src/models/log_level.dart';
 import 'package:faro/src/models/measurement.dart';
+import 'package:faro/src/navigation/frame_visits/frame_visits.dart';
 import 'package:faro/src/session/session_activity_kind.dart';
 import 'package:faro/src/user_actions/telemetry_router.dart';
 import 'package:faro/src/user_actions/user_action_types.dart';
@@ -323,7 +324,7 @@ class NativeIntegration with WidgetsBindingObserver implements Disposable {
             break;
 
           case 'onFrozenFrame':
-            if (call.arguments != null) {
+            if (call.arguments != null && !FrameVisits.enabled) {
               _pushVitalsMeasurement({
                 'frozen_frames': call.arguments,
               }, 'app_frozen_frame');
@@ -331,7 +332,7 @@ class NativeIntegration with WidgetsBindingObserver implements Disposable {
             break;
 
           case 'onSlowFrames':
-            if (call.arguments != null) {
+            if (call.arguments != null && !FrameVisits.enabled) {
               _pushVitalsMeasurement({
                 'slow_frames': call.arguments,
               }, 'app_frames_rate');

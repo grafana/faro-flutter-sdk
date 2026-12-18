@@ -1,9 +1,11 @@
 import 'package:fake_async/fake_async.dart';
+import 'package:faro/src/configurations/faro_config.dart';
 import 'package:faro/src/core/pod.dart';
 import 'package:faro/src/faro.dart';
 import 'package:faro/src/integrations/native_integration.dart';
 import 'package:faro/src/integrations/process_vitals.dart';
 import 'package:faro/src/native_platform_interaction/faro_native_methods.dart';
+import 'package:faro/src/navigation/frame_visits/frame_visits.dart';
 import 'package:faro/src/session/session_activity_kind.dart';
 import 'package:faro/src/user_actions/telemetry_router.dart';
 import 'package:faro/src/user_actions/user_action_types.dart';
@@ -11,6 +13,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+
+class _Binding extends AutomatedTestWidgetsFlutterBinding
+    with FaroFrameBinding {}
 
 class MockFaro extends Mock implements Faro {}
 
@@ -46,7 +51,7 @@ Future<void> _sendFromNative(String method, Object? arguments) async {
 }
 
 void main() {
-  final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  final binding = _Binding();
   late MockFaro mockFaro;
   late MockNativeChannel mockNativeChannel;
   late NativeIntegration nativeIntegration;
@@ -300,6 +305,25 @@ void main() {
 
         expect(router.ingested, isEmpty);
       });
+
+      test(
+        'late native frames cannot duplicate Flutter frame reports',
+        () async {
+          when(() => mockFaro.config).thenReturn(
+            FaroConfig(
+              appName: 'test',
+              appEnv: 'test',
+              apiKey: 'unused',
+              collectorUrl: null,
+              refreshRateVitals: true,
+              enableFlutterFrameReporting: true,
+            ),
+          );
+          await _sendFromNative('onSlowFrames', 3);
+          await _sendFromNative('onFrozenFrame', 1);
+          expect(router.ingested, isEmpty);
+        },
+      );
 
       test('still report slow and frozen frames', () async {
         await _sendFromNative('onSlowFrames', 3);
