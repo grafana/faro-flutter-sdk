@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:faro/faro.dart';
 import 'package:faro/src/navigation/frame_visits/frame_visits.dart';
 import 'package:faro/src/transport/batch_transport.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -105,6 +106,16 @@ void _visitTest(
 }) {
   testWidgets(description, (tester) async {
     try {
+      // TargetPlatformVariant changes Flutter's platform, not dart:io's host.
+      final os = switch (defaultTargetPlatform) {
+        TargetPlatform.android => 'Android',
+        TargetPlatform.iOS => 'iOS',
+        _ => null,
+      };
+      if (os != null) {
+        Faro().meta.os = Os(name: os);
+        Faro().meta.session!.attributes!['device_os'] = os;
+      }
       await test(tester);
     } finally {
       FrameVisits.detach();

@@ -442,6 +442,8 @@ Reporting starts after the page settles and the SDK confirms a fresh frame.
 A visit is split into foreground intervals of about 30 seconds. Changing
 screens can end an interval sooner. A later frame must confirm the end.
 Both counts travel together with the original screen, session and window ID.
+If the captured metadata conflicts with the screen, session, SDK or
+platform for that interval, the SDK skips both counts for that interval.
 The SDK omits idle or unconfirmed intervals. It skips frames during page
 transitions and dialogs. If a dialog result opens another page while the
 dialog is closing, counting resumes on the new page after the last dialog

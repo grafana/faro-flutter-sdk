@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Experimental frame counts** now skip intervals with conflicting screen,
+  session, SDK or platform details instead of sending misleading reports.
+
 - **Tap events now describe the widget the user tapped.** Before, a tap could
   be reported with the `element_description` and `element_type` of a widget on
   a page further down the navigation stack, or under a dialog
