@@ -4,7 +4,7 @@ import 'package:faro/src/device_info/dynamic_device_state_provider.dart';
 import 'package:faro/src/models/models.dart';
 
 typedef FrameContext = ({Meta meta, DynamicDeviceStateCapture? device});
-typedef FrameReport = ({Payload payload, DynamicDeviceStateCapture? device});
+typedef FrameReport = ({Payload payload, DynamicDeviceStateCapture device});
 
 typedef Timing = ({
   int id,
@@ -310,7 +310,11 @@ class _Window {
     final payload = Payload(
       capture?.meta ?? Meta(session: Session(sessionId), view: ViewMeta(view)),
     )..events = [event(_slow, frozen: false), event(_frozen, frozen: true)];
-    return (payload: payload, device: capture?.device);
+    // A null argument to flush would borrow the open batch's later readings.
+    return (
+      payload: payload,
+      device: capture?.device ?? const DynamicDeviceStateCapture(null),
+    );
   }
 }
 

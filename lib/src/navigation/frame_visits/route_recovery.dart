@@ -8,11 +8,16 @@ import 'package:flutter/widgets.dart';
 /// Only Flutter navigation state and the consumer's matched observations
 /// can open a *new* interval.
 class RouteRecovery extends NavigatorObserver {
-  RouteRecovery(this.onChange, {this.owner, this.onGesture, this.onUncovered});
-  final NavigatorObserver? owner;
+  RouteRecovery(
+    this.onChange, {
+    NavigatorState? root,
+    this.onGesture,
+    this.onUncovered,
+  }) : _root = root;
+  NavigatorState? _root;
   final VoidCallback? onGesture;
   final VoidCallback? onUncovered;
-  NavigatorState? get observedNavigator => owner?.navigator ?? navigator;
+  NavigatorState? get observedNavigator => _root ?? navigator;
   final void Function(String, int) onChange;
 
   PageRoute<dynamic>? _top;
@@ -45,6 +50,7 @@ class RouteRecovery extends NavigatorObserver {
 
   void dispose() {
     _closed = true;
+    _root = null;
     _detach();
     _leaving.clear();
     _change = null;
@@ -126,7 +132,7 @@ class RouteRecovery extends NavigatorObserver {
   void didChangeTop(Route<dynamic> topRoute, Route<dynamic>? previousTopRoute) {
     final top = topRoute;
     final previous = previousTopRoute;
-    if (_closed || (previous == null && owner == null)) return;
+    if (_closed || (previous == null && _root == null)) return;
     final change = _change;
     _change = null;
     // A popped dialog can still be fading when its result handler navigates.

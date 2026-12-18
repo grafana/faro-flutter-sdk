@@ -4,16 +4,20 @@ import 'dart:developer' as dev;
 import 'dart:ui' as ui;
 
 import 'package:faro/faro.dart';
+import 'package:faro/src/device_info/dynamic_device_state_provider.dart';
 import 'package:faro/src/navigation/frame_visits/frame_visits.dart';
 import 'package:faro/src/transport/batch_transport.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'restart_guards_test.dart' show at;
 import 'route_recovery_test.dart' show Scenario;
+
+class _DeviceState extends Mock implements DynamicDeviceStateProvider {}
 
 class _Recorder extends FaroTransport {
   _Recorder()
@@ -798,6 +802,48 @@ void main() {
       expect(s.visits.guard, isNull);
     });
   }
+
+  _visitTest('same screen recovers after a session reset', (tester) async {
+    final s = _Run();
+    await s.open(tester);
+    final oldId = Faro().meta.session!.id;
+    await Faro().resetSession();
+    expect(Faro().meta.session!.id, isNot(oldId));
+    tester.binding.scheduleFrame();
+    await tester.pump();
+    expect(s.visits.guard, isNotNull);
+    s.frame();
+    s.healthy('Details');
+  });
+
+  _visitTest('missing device capture cannot borrow a later reading', (
+    tester,
+  ) async {
+    final s = _Run();
+    await s.open(tester);
+    s.frame();
+    s.visits.cut();
+    final provider = _DeviceState();
+    when(() => provider.current).thenReturn(
+      DynamicDeviceState(device: Device(batteryLevel: 10), network: Network()),
+    );
+    final transport = BatchTransport(
+      payload: Payload(Meta()),
+      batchConfig: BatchConfig(),
+      transports: [_recorder],
+      dynamicDeviceState: provider,
+    );
+    try {
+      Faro().batchTransport = transport;
+      transport.addEvent(Event('later'));
+      s.frame();
+      expect(s.bodies.single.meta!.device?.batteryLevel, isNull);
+      transport.updatePayloadMeta(Meta());
+      expect(_recorder.others.last.meta!.device?.batteryLevel, 10);
+    } finally {
+      transport.dispose();
+    }
+  });
 
   _visitTest('short visit waits for proof and keeps captured metadata', (
     tester,

@@ -163,11 +163,15 @@ void main() {
     observers: observers,
     onGenerateRoute: (_) => s.nav.page(name),
   );
-  Future<void> mount(WidgetTester t, Widget child) async {
-    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  Future<void> rebuild(WidgetTester t, Widget child) async {
     await t.pumpWidget(
       Directionality(textDirection: TextDirection.ltr, child: child),
     );
+  }
+
+  Future<void> mount(WidgetTester t, Widget child) async {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await rebuild(t, child);
   }
 
   for (final n in [2, 3]) {
@@ -178,17 +182,14 @@ void main() {
       expect(observers.every((o) => identical(o.navigator, s.nav.nav)), isTrue);
       final v = FrameVisits.active;
       if (v?.guard != null) {
-        final owner = observers.indexOf(
-          v!.routes.owner! as FaroNavigationObserver,
-        );
         // No manual reattachment: use the guard installed by didChangeTop.
-        s.visits = v;
+        s.visits = v!;
         s.id = t.platformDispatcher.frameData.frameNumber + 100;
         expect(t.platformDispatcher.onFrameDataChanged, isNotNull);
         s.frame();
         s.healthy('Catalog');
         fail(
-          'observer ${owner + 1}/$n attached and emitted a healthy coverage pair',
+          'one of $n observers attached and emitted a healthy coverage pair',
         );
       }
       expect(s.bodies, isEmpty);
@@ -377,6 +378,62 @@ void main() {
     }, variant: mobile);
   }
 
+  for (final count in [0, 2]) {
+    _visitTest('changing to $count observers ends ownership', (t) async {
+      final s = _Run();
+      await mount(t, root(s, [FaroNavigationObserver()]));
+      final old = FrameVisits.active!.guard!;
+      await rebuild(
+        t,
+        root(s, List.generate(count, (_) => FaroNavigationObserver())),
+      );
+      expect(old.active, isFalse);
+      expect(FrameVisits.active, isNull);
+      expect(s.bodies, isEmpty);
+    }, variant: mobile);
+  }
+
+  for (final cause in ['new observer', 'unmatched view']) {
+    _visitTest('next push recovers after $cause', (t) async {
+      final s = _Run();
+      final first = FaroNavigationObserver();
+      await mount(t, root(s, [first]));
+      await t.pumpAndSettle();
+      final nav = s.nav.nav;
+      s.visits = FrameVisits.active!..useManualFrames();
+      s.frame();
+      s.healthy('Catalog');
+      s.bodies.clear();
+
+      if (cause == 'new observer') {
+        final guard = s.visits.guard!;
+        await rebuild(t, root(s, [FaroNavigationObserver()]));
+        expect(first.navigator, isNull);
+        expect(FrameVisits.routesFor(first), isNull);
+        expect(s.visits.guard, same(guard));
+        expect(s.nav.nav, same(nav));
+      } else {
+        Faro().setViewMeta(name: 'other');
+        s.visits.cut();
+        expect(s.visits.guard, isNull);
+      }
+      unawaited(nav.push(s.nav.page('Billing')));
+      await t.pumpAndSettle();
+      expect(FrameVisits.active?.guard, isNotNull);
+      expect(s.visits.routes.waiting, isTrue);
+      expect(s.bodies, isEmpty);
+      // This slow frame proves the new page is settled. It is not a sample.
+      s.frame(micros: 43000);
+      expect(s.visits.routes.waiting, isFalse);
+      expect(
+        s.bodies.map((p) => p.meta!.view!.name),
+        cause == 'new observer' ? ['Catalog'] : isEmpty,
+      );
+      s.bodies.clear();
+      s.healthy('Billing');
+    }, variant: mobile);
+  }
+
   for (final gap in [true, false]) {
     _visitTest('root replacement gap=$gap: push and pop can recover', (
       t,
@@ -506,7 +563,13 @@ void main() {
     variant: mobile,
   );
 
-  for (final kind in ['replace', 'popup', 'interrupted', 'complete']) {
+  for (final kind in [
+    'replace',
+    'popup',
+    'interrupted',
+    'complete',
+    'rebuilt',
+  ]) {
     _visitTest('deferred root: $kind', (t) async {
       final first = _Run();
       final survivor = _Run();
@@ -525,16 +588,20 @@ void main() {
                     FaroNavigationObserver(),
                   ], name: 'Hidden'),
                 ),
-              child!,
+              if (gone && kind == 'rebuilt')
+                root(survivor, [FaroNavigationObserver()])
+              else
+                child!,
             ],
           ),
         ),
       );
+      final nav = survivor.nav.nav;
       removed.value = true;
       await t.pumpAndSettle();
+      expect(survivor.nav.nav, same(nav));
       expect(first.nav.key.currentState, isNull);
       expect(FrameVisits.active?.guard, isNull);
-      final nav = survivor.nav.nav;
       if (kind == 'replace' || kind == 'popup') {
         if (kind == 'replace') {
           unawaited(nav.pushReplacement(survivor.nav.page('New')));
@@ -563,6 +630,7 @@ void main() {
       final route = survivor.nav.page('Details');
       unawaited(nav.push(route));
       await t.pump();
+      expect(FrameVisits.active?.guard, isNotNull);
       survivor.visits = FrameVisits.active!..useManualFrames();
       await t.pump(const Duration(milliseconds: 70));
       expect(route.animation?.status, AnimationStatus.forward);

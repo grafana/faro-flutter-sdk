@@ -34,10 +34,10 @@ mixin FaroFrameBinding on WidgetsBinding {
 /// One foreground Flutter surface, one observed Navigator. The timing stream
 /// describes the whole engine, not individual routes or embedded native views.
 class FrameVisits with WidgetsBindingObserver {
-  FrameVisits._(NavigatorObserver owner) {
+  FrameVisits._(NavigatorState navigator) {
     routes = RouteRecovery(
       _change,
-      owner: owner,
+      root: navigator,
       onGesture: () => _guard?.probe.withholdOpen(),
       onUncovered: () {
         if (!identical(_owner, this)) return;
@@ -60,7 +60,7 @@ class FrameVisits with WidgetsBindingObserver {
   static final _observed = <WeakReference<NavigatorState>>[];
   // A second root can outlive its predecessor. Only its next matched push
   // from the refused initial page can start a fresh ownership interval.
-  // The app can retain its observer after discarding a tab.
+  // The Navigator can survive an observer rebuild. Don't retain its routes.
   static final _deferred =
       Expando<
         (WeakReference<Route<dynamic>>, WeakReference<Route<dynamic>>?)
@@ -72,9 +72,7 @@ class FrameVisits with WidgetsBindingObserver {
     // that the Navigator was removed. Do not retain its routes until resume.
     onIdleDraw: () {
       final visits = _owner;
-      if (visits != null && visits.routes.observedNavigator?.mounted != true) {
-        detach();
-      }
+      if (visits != null && !visits._attached) detach();
     },
   );
   final _binding = _slot.binding;
@@ -95,7 +93,11 @@ class FrameVisits with WidgetsBindingObserver {
 
   static RouteRecovery? routesFor(NavigatorObserver owner) {
     final routes = _owner?.routes;
-    return identical(routes?.owner, owner) ? routes : null;
+    // Rebuilding a widget can replace its observer without replacing the
+    // Navigator or its routes. A detached observer cannot forward changes.
+    final nav = owner.navigator;
+    if (nav == null || !identical(routes?.observedNavigator, nav)) return null;
+    return _unique(nav) ? routes : null;
   }
 
   static void didPush(
@@ -103,10 +105,12 @@ class FrameVisits with WidgetsBindingObserver {
     Route<dynamic> route,
     Route<dynamic>? previous,
   ) {
+    final navigator = owner.navigator;
+    if (navigator == null) return;
     routesFor(owner)?.didPush(route, previous);
-    final pending = _deferred[owner];
+    final pending = _deferred[navigator];
     if (pending != null) {
-      _deferred[owner] =
+      _deferred[navigator] =
           previous != null && identical(pending.$1.target, previous)
           ? (pending.$1, WeakReference(route))
           : null;
@@ -115,6 +119,11 @@ class FrameVisits with WidgetsBindingObserver {
 
   static bool _unique(NavigatorState nav) =>
       nav.widget.observers.whereType<FaroNavigationObserver>().length == 1;
+
+  bool get _attached {
+    final nav = routes.observedNavigator;
+    return nav != null && nav.mounted && _unique(nav);
+  }
 
   // IndexedStack's internal visibility wrappers vary across Flutter releases.
   // Check its public children without registering an inherited dependency
@@ -170,13 +179,13 @@ class FrameVisits with WidgetsBindingObserver {
     }
     final navigator = owner.navigator;
     if (navigator == null || !navigator.mounted) return;
-    final pending = _deferred[owner];
-    _deferred[owner] = null;
+    final pending = _deferred[navigator];
+    _deferred[navigator] = null;
     _observed.removeWhere((ref) => ref.target?.mounted != true);
     if (!_observed.any((ref) => identical(ref.target, navigator))) {
       _observed.add(WeakReference(navigator));
     }
-    if (_owner?.routes.observedNavigator?.mounted != true) detach();
+    if (_owner?._attached == false) detach();
     final active = _owner;
     if (previous == null &&
         _observed.length > 1 &&
@@ -185,16 +194,12 @@ class FrameVisits with WidgetsBindingObserver {
         top is PageRoute &&
         top.opaque &&
         top.settings.name?.isNotEmpty == true) {
-      _deferred[owner] = (WeakReference(top), null);
+      _deferred[navigator] = (WeakReference(top), null);
     }
-    if (active != null && !identical(active.routes.owner, owner)) {
-      if (identical(active.routes.observedNavigator, navigator)) {
-        // Conflicting observers on one Navigator.
-        detach();
-      } else {
-        active._ambiguous = true;
-        active._stop();
-      }
+    if (active != null &&
+        !identical(active.routes.observedNavigator, navigator)) {
+      active._ambiguous = true;
+      active._stop();
       return;
     }
     if (trackedByRouter || !_unique(navigator)) {
@@ -220,8 +225,7 @@ class FrameVisits with WidgetsBindingObserver {
                 null)) {
       return;
     }
-    final visits = _owner ??= FrameVisits._(owner);
-    final wasAmbiguous = visits._ambiguous;
+    final visits = _owner ??= FrameVisits._(navigator);
     visits._ambiguous = _observed.length != 1 || !_onstage(navigator);
     if (resumedPush) visits.routes.didPush(top, previous);
     visits.routes.didChangeTop(top, previous);
@@ -229,7 +233,8 @@ class FrameVisits with WidgetsBindingObserver {
       detach();
     } else if (visits._ambiguous || visits.routes.covered) {
       visits._stop();
-    } else if (previous == null || wasAmbiguous || resumedPush) {
+    } else if (visits._guard == null) {
+      // A prior eligibility mismatch can leave the route alive but unarmed.
       restart();
     }
   }
@@ -266,8 +271,7 @@ class FrameVisits with WidgetsBindingObserver {
           )) &&
       !routes.closed &&
       !routes.covered &&
-      routes.observedNavigator?.mounted == true &&
-      _unique(routes.observedNavigator!) &&
+      _attached &&
       _onstage(routes.observedNavigator!) &&
       _binding.lifecycleState == AppLifecycleState.resumed &&
       _binding.platformDispatcher.views.length == 1 &&
@@ -286,7 +290,7 @@ class FrameVisits with WidgetsBindingObserver {
   }
 
   void _start() {
-    if (routes.observedNavigator?.mounted != true) return detach();
+    if (!_attached) return detach();
     _sessionId = _session.currentSessionId;
     if (!_eligible) return;
     final binding = _binding;
@@ -332,8 +336,7 @@ class FrameVisits with WidgetsBindingObserver {
     _binding.addTimingsCallback(listen);
     void post(Duration _) {
       if (_generation != generation) return;
-      if (routes.observedNavigator?.mounted != true) return detach();
-      if (!_eligible) return _stop();
+      if (!_eligible) return _attached ? _stop() : detach();
       final id = dispatcher.frameData.frameNumber;
       if (started != id || clock._drawSequence != confirmedDraw + 1) {
         return restart();
@@ -412,9 +415,7 @@ class FrameVisits with WidgetsBindingObserver {
   }
 
   void cut() {
-    if (identical(this, _owner) && routes.observedNavigator?.mounted != true) {
-      return detach();
-    }
+    if (identical(this, _owner) && !_attached) return detach();
     final current = _guard;
     if (current == null) return;
     if (!_eligible) return _stop();
