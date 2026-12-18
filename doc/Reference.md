@@ -1249,6 +1249,47 @@ type in `error.type`, unless the span already has an error. These failures do
 not add exception types to HTTP events. When a response exists, both status-code
 attributes contain its actual code, including after a body failure.
 
+### Migrating from the legacy `http_request` event
+
+Before 0.12.0, `HttpTrackingClient` also sent a custom `http_request` event for
+every request. That event is no longer emitted. The `faro.tracing.fetch` event
+described above carries the same data, so dashboards, alerts and queries that
+filter on `http_request` need to switch to `faro.tracing.fetch` and the new
+attribute names:
+
+| Legacy `http_request` attribute | `faro.tracing.fetch` replacement |
+| --- | --- |
+| `method` | `http.method` |
+| `url` | `http.url` (now sanitized, see below) |
+| `status_code` | `http.status_code` (`"0"` for failures without a response) |
+| `request_size` | `http.request_size` |
+| `response_size` | `http.response_size` |
+| `content_type` | `http.content_type` |
+| `duration` (milliseconds) | `duration_ns` (**nanoseconds**: divide by 1,000,000) |
+| `eventStart`, `eventEnd` (epoch milliseconds) | Start and end timestamps of the HTTP span in Tempo |
+| `trace_id`, `span_id` | `trace.trace_id`, `trace.span_id` (the event's trace context) |
+
+In Loki, `event_name` is structured metadata. Select the stream with
+`app_id` (and `kind="event"` when that label is present), then filter
+`event_name="faro.tracing.fetch"`.
+
+Event attributes are stored with an `event_data_` prefix, and `.` is
+normalized to `_`. `status_code` (`event_data_status_code`) is now
+`event_data_http_status_code`. The same prefix applies to
+`event_data_http_method`, `event_data_http_url`,
+`event_data_http_request_size`, `event_data_http_response_size`, and
+`event_data_http_content_type`. `duration` (`event_data_duration`,
+milliseconds) is now `event_data_duration_ns`.
+
+`trace_id` and `span_id` are no longer event attributes. Query `traceID`
+and `spanID` (also stored as `trace_id` and `span_id`). `eventStart` and
+`eventEnd` are not on the log line; use the HTTP span timestamps in Tempo.
+
+The `faro.tracing.fetch` event also adds attributes the legacy event never had,
+such as `http.host`, `http.scheme`, `http.user_agent` and `error.type`. Failed
+requests that never received a response also produce an event now, with
+`http.status_code` set to `"0"`.
+
 ### HTTP URL sanitization
 
 HTTP spans (`url.full`), HTTP events (`http.url`) and fallback `network_error`
