@@ -402,6 +402,57 @@ frozen frames as `app_frames_rate` (`slow_frames`) and `app_frozen_frame`
 (`frozen_frames`) measurements. iOS does not sample frames, and the option has
 no effect there.
 
+#### Experimental Flutter frame counts
+
+Use this option on Android and iOS to count slow and frozen Flutter frames
+separately for each visit to a screen. It is off by default. It measures
+Flutter rendering time, not native views or when pixels appear on screen.
+
+1. Add `FaroFrameBinding` to your app's binding before initializing Flutter
+   or any plugins. If you use a custom binding, add the mixin to that binding
+   instead of creating a second one.
+
+   ```dart
+   class AppBinding extends WidgetsFlutterBinding with FaroFrameBinding {}
+
+   void main() {
+     AppBinding();
+     // Initialize Faro and run the app in this zone.
+   }
+   ```
+
+2. Set `enableFlutterFrameReporting: true` in `FaroConfig`. On Android this
+   replaces `refreshRateVitals`, even if the binding is missing.
+3. Attach one `FaroNavigationObserver()` to your root Navigator before the
+   first route opens. Use named, opaque pages with stable names that do not
+   contain personal data. Keep the observer attached.
+
+The SDK uses `FrameTiming.totalSpan`. A slow frame takes more than 16 ms
+and at most 700 ms. A frozen frame takes more than 700 ms and does not
+also count as slow. For each range, a positive count produces `app.jank`
+and a measured zero produces `faro.jank.coverage`. Missing data is not zero.
+These events are experimental and do not carry a version 1 contract stamp.
+
+Reporting starts after the page settles and the SDK confirms a fresh frame.
+A visit is split into foreground intervals of about 30 seconds. Changing
+screens can end an interval sooner. A later frame must confirm the end.
+Both counts travel together with the original screen, session and window ID.
+The SDK omits idle or unconfirmed intervals. It skips frames during page
+transitions and dialogs. If a dialog result opens another page while the
+dialog is closing, counting resumes on the new page after the last dialog
+exits and a fresh frame confirms coverage.
+
+**Limits:** Use one observed root Navigator. The observer cannot verify
+visibility behind unobserved screens or reliably attribute frames across
+nested Navigators, tabs or routers. Unsupported navigation can stop capture
+until the Navigator is recreated. On iOS the SDK skips intervals where a
+predicted frame start makes the duration or its range uncertain.
+
+The SDK needs the binding and the `PlatformDispatcher.onFrameDataChanged`
+callback. If another library owns the callback, capture stays off. Every
+draw must go through the mixin. If custom code bypasses it and the frame
+listeners also miss that draw, the SDK can report a false zero.
+
 ### Cold/Warm Start
 
 App startup times are automatically captured and sent as `app_startup` measurements:

@@ -1,4 +1,5 @@
 import 'package:fake_async/fake_async.dart';
+import 'package:faro/src/configurations/faro_config.dart';
 import 'package:faro/src/core/pod.dart';
 import 'package:faro/src/faro.dart';
 import 'package:faro/src/integrations/native_integration.dart';
@@ -300,6 +301,25 @@ void main() {
 
         expect(router.ingested, isEmpty);
       });
+
+      test(
+        'late native frames cannot duplicate Flutter frame reports',
+        () async {
+          when(() => mockFaro.config).thenReturn(
+            FaroConfig(
+              appName: 'test',
+              appEnv: 'test',
+              apiKey: 'unused',
+              collectorUrl: null,
+              refreshRateVitals: true,
+              enableFlutterFrameReporting: true,
+            ),
+          );
+          await _sendFromNative('onSlowFrames', 3);
+          await _sendFromNative('onFrozenFrame', 1);
+          expect(router.ingested, isEmpty);
+        },
+      );
 
       test('still report slow and frozen frames', () async {
         await _sendFromNative('onSlowFrames', 3);

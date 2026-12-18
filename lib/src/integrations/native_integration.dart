@@ -323,7 +323,8 @@ class NativeIntegration with WidgetsBindingObserver implements Disposable {
             break;
 
           case 'onFrozenFrame':
-            if (call.arguments != null) {
+            if (call.arguments != null &&
+                Faro().config?.enableFlutterFrameReporting != true) {
               _pushVitalsMeasurement({
                 'frozen_frames': call.arguments,
               }, 'app_frozen_frame');
@@ -331,7 +332,8 @@ class NativeIntegration with WidgetsBindingObserver implements Disposable {
             break;
 
           case 'onSlowFrames':
-            if (call.arguments != null) {
+            if (call.arguments != null &&
+                Faro().config?.enableFlutterFrameReporting != true) {
               _pushVitalsMeasurement({
                 'slow_frames': call.arguments,
               }, 'app_frames_rate');
