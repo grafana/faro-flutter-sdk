@@ -1,8 +1,11 @@
+import 'dart:convert';
+
 import 'package:fake_async/fake_async.dart';
 import 'package:faro/src/core/pod.dart';
 import 'package:faro/src/faro.dart';
 import 'package:faro/src/integrations/native_integration.dart';
 import 'package:faro/src/integrations/process_vitals.dart';
+import 'package:faro/src/models/exception.dart';
 import 'package:faro/src/native_platform_interaction/faro_native_methods.dart';
 import 'package:faro/src/session/session_activity_kind.dart';
 import 'package:faro/src/user_actions/telemetry_router.dart';
@@ -167,6 +170,44 @@ void main() {
         ).called(1);
         verifyNever(() => mockNativeChannel.initFrameMonitoring());
         verify(() => mockNativeChannel.getANRStatus()).called(2);
+      });
+    });
+
+    test('a watchdog ANR is reported as one hang exception', () {
+      fakeAsync((async) {
+        when(() => mockNativeChannel.getANRStatus()).thenAnswer(
+          (_) async => <String>[
+            jsonEncode({
+              'type': 'ANR',
+              'timestamp': 1749080960296,
+              'stacktrace': 'android.os.Looper.loop(Looper.java:1)\n',
+              'duration': 5000,
+            }),
+          ],
+        );
+        nativeIntegration = NativeIntegration(
+          telemetryRouter: router,
+          isAndroid: true,
+        );
+        nativeIntegration.init(
+          anr: true,
+          setSendUsageInterval: const Duration(seconds: 30),
+        );
+        async.flushMicrotasks();
+        async.elapse(const Duration(seconds: 30));
+        async.flushMicrotasks();
+
+        expect(router.ingested, hasLength(1));
+        final item = router.ingested.single;
+        expect(item.type, TelemetryItemType.exception);
+        final exception = item.asException!;
+        expect(exception.type, 'ANR');
+        expect(exception.value, 'Application Not Responding');
+        expect(exception.category, FaroExceptionCategory.hang);
+        expect(exception.stacktrace, {
+          'raw': 'android.os.Looper.loop(Looper.java:1)\n',
+        });
+        expect(exception.toJson(), isNot(contains('fatal')));
       });
     });
 

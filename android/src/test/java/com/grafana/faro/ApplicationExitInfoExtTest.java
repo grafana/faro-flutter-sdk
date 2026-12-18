@@ -44,19 +44,27 @@ public class ApplicationExitInfoExtTest {
     }
 
     @Test
-    public void excessiveResourceUsageFilteringRemainsUnchanged() {
-        assertFalse(ApplicationExitInfoExt.shouldBeFilteredOut(
-                ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
-                0,
-                ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE));
+    public void excessiveResourceUsage_serviceExitIsFiltered() {
         assertTrue(ApplicationExitInfoExt.shouldBeFilteredOut(
                 ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
                 0,
-                ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED));
-        assertFalse(ApplicationExitInfoExt.shouldBeFilteredOut(
+                ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE));
+    }
+
+    @Test
+    public void excessiveResourceUsage_cachedSigkillIsFiltered() {
+        assertTrue(ApplicationExitInfoExt.shouldBeFilteredOut(
                 ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
                 SIGKILL,
                 ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED));
+    }
+
+    @Test
+    public void excessiveResourceUsage_foregroundExitIsReported() {
+        assertFalse(ApplicationExitInfoExt.shouldBeFilteredOut(
+                ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
+                SIGKILL,
+                ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND));
     }
 
     @Test

@@ -49,7 +49,6 @@ struct CrashReportingIntegrationTests {
             "frames": [["filename": "Runner", "lineno": 42]]
           ],
           "timestamp": "2026-08-18T12:00:00.000Z",
-          "fatal": true,
         ]
       }
     )
@@ -116,5 +115,43 @@ struct CrashReportingIntegrationTests {
     )
 
     #expect(!integration.purgePendingCrashReport())
+  }
+
+  @Test("exports the uncaught exception name as the type")
+  func exportsExceptionNameAsType() throws {
+    let report = CrashReport(
+      systemInfo: SystemInfo(timestamp: Date()),
+      signalInfo: SignalInfo(name: "SIGABRT", code: "#0", address: 0),
+      exceptionInfo: ExceptionInfo(
+        name: "NSInvalidArgumentException",
+        reason: "bad argument",
+        stackFrames: []
+      ),
+      threads: [],
+      binaryImages: [],
+      wasTruncated: false
+    )
+
+    let exported = try CrashReportExporter().export(crashReport: report)
+
+    #expect(exported["type"] as? String == "NSInvalidArgumentException")
+    #expect(exported["nativeType"] as? String == "SIGABRT (#0)")
+    #expect(exported["fatal"] == nil)
+  }
+
+  @Test("exports the signal name as the type when no exception was thrown")
+  func exportsSignalNameAsType() throws {
+    let report = CrashReport(
+      systemInfo: SystemInfo(timestamp: Date()),
+      signalInfo: SignalInfo(name: "SIGSEGV", code: "SEGV_MAPERR", address: 0),
+      threads: [],
+      binaryImages: [],
+      wasTruncated: false
+    )
+
+    let exported = try CrashReportExporter().export(crashReport: report)
+
+    #expect(exported["type"] as? String == "SIGSEGV")
+    #expect(exported["nativeType"] as? String == "SIGSEGV (SEGV_MAPERR)")
   }
 }

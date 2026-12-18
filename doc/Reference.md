@@ -543,6 +543,14 @@ Faro().pushError(
 );
 ```
 
+`pushError` sends `category=handled_error`. Use the error class as `type`.
+
+Every exception carries a `category`: `crash`, `hang`, `os_kill`,
+`handled_error` or `unhandled_error`. Read `category`, not `type`, to tell a
+crash from a hang or an error. See
+[Errors, Crashes, and ANRs](error-categorization.md) for what each source
+sends.
+
 ---
 
 ## User Identity & Session Tracking

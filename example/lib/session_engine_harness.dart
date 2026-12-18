@@ -133,7 +133,7 @@ Future<void> runSessionEngineHarness(List<String> args) async {
         ),
         'payloadPreviousSession': crashAttributes['previousSession'],
         'crashedSessionId': crashContext['crashedSessionId'],
-        'fatal': crashException['fatal'],
+        'category': crashException['category'],
         'liveSessionIdAfter': Faro().meta.session?.id,
         'crashPayloadCount': transport.crashCount(after: payloadCount),
       };

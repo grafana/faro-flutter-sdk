@@ -15,6 +15,7 @@ import 'package:faro/src/device_info/dynamic_device_state_provider.dart';
 import 'package:faro/src/device_info/platform_info_provider.dart';
 import 'package:faro/src/device_info/session_attributes_provider.dart';
 import 'package:faro/src/faro_widgets_binding_observer.dart';
+import 'package:faro/src/integrations/exception_reporting.dart';
 import 'package:faro/src/integrations/flutter_error_integration.dart';
 import 'package:faro/src/integrations/http_tracking_filter.dart';
 import 'package:faro/src/integrations/http_url_redaction_policy.dart';
@@ -860,30 +861,25 @@ class Faro {
     );
   }
 
+  /// Reports an error that app code caught.
+  ///
+  /// The exception is sent with `category=handled_error`.
   void pushError({
     required String type,
     required String value,
     StackTrace? stacktrace,
     Map<String, String>? context,
     FaroSpanContext? spanContext,
+    @Deprecated('Has no effect. The SDK sends category instead of fatal.')
     bool fatal = false,
   }) {
-    var parsedStackTrace = <String, dynamic>{};
-    if (stacktrace != null) {
-      parsedStackTrace = {'frames': FaroException.stackTraceParse(stacktrace)};
-    }
-
-    final faroException = FaroException(
-      type,
-      value,
-      parsedStackTrace,
+    reportException(
+      type: type,
+      value: value,
+      category: FaroExceptionCategory.handledError,
+      stacktrace: stacktrace,
       context: context,
-      trace: (spanContext ?? _tracer.getActiveSpanContext())?.toJson(),
-      fatal: fatal,
-    );
-    _telemetryRouter.ingest(
-      TelemetryItem.fromException(faroException),
-      activity: SessionActivityKind.passive,
+      spanContext: spanContext,
     );
   }
 
@@ -1641,7 +1637,7 @@ class Faro {
     required DateTime? timestamp,
     String? crashedSessionId,
   }) {
-    final nativeType = crashInfo['type']?.toString();
+    final nativeType = crashInfo['nativeType']?.toString();
     final context = <String, String>{};
     if (nativeType != null && nativeType.isNotEmpty) {
       context['nativeType'] = nativeType;
@@ -1654,11 +1650,12 @@ class Faro {
     final stacktrace = rawStacktrace is Map
         ? Map<String, dynamic>.from(rawStacktrace)
         : <String, dynamic>{};
+    final type = crashInfo['type']?.toString();
     final exception = FaroException(
-      'crash',
+      type == null || type.isEmpty ? _unknownIOSCrashType : type,
       crashInfo['value']?.toString() ?? 'Application crash',
       stacktrace,
-      fatal: true,
+      category: FaroExceptionCategory.crash,
       context: context.isEmpty ? null : context,
     );
     if (timestamp != null) {
@@ -1680,12 +1677,10 @@ class Faro {
     final status = stringifiedContext['status'] ?? 'unknown';
     final timestamp = stringifiedContext['timestamp'] ?? 'No timestamp';
     final readableTimestamp = timestamp.toHumanReadableTimestamp();
+    final trace =
+        stringifiedContext['trace'] ?? stringifiedContext['stacktrace'];
     final context = <String, String>{
       'description': stringifiedContext['description'] ?? 'No description',
-      'stacktrace':
-          stringifiedContext['trace'] ??
-          stringifiedContext['stacktrace'] ??
-          'No stacktrace',
       'timestamp': timestamp,
       'timestamp_readable_utc': readableTimestamp,
       'importance': stringifiedContext['importance'] ?? 'No importance',
@@ -1694,11 +1689,39 @@ class Faro {
     if (crashedSessionId != null) {
       context['crashedSessionId'] = crashedSessionId;
     }
+
+    final String type;
+    final String value;
+    final FaroExceptionCategory category;
+    var hasStacktrace = true;
+    switch (reason) {
+      case 'ANR':
+        type = 'ANRKill';
+        value = 'Application Not Responding';
+        category = FaroExceptionCategory.hang;
+      case 'LOW_MEMORY':
+        type = 'LowMemoryKill';
+        value = '';
+        category = FaroExceptionCategory.osKill;
+        hasStacktrace = false;
+      case 'EXCESSIVE_RESOURCE_USAGE':
+        type = 'ExcessiveResourceUsageKill';
+        value = '';
+        category = FaroExceptionCategory.osKill;
+        hasStacktrace = false;
+      default:
+        type = _androidCrashType(reason, trace);
+        value = '$reason, status: $status';
+        category = FaroExceptionCategory.crash;
+    }
+
     final exception = FaroException(
-      'crash',
-      '$reason, status: $status',
-      const <String, dynamic>{},
-      fatal: true,
+      type,
+      value,
+      hasStacktrace && trace != null && trace.isNotEmpty
+          ? <String, dynamic>{'raw': trace}
+          : const <String, dynamic>{},
+      category: category,
       context: context,
     );
     if (DateTime.tryParse(readableTimestamp) != null) {
@@ -1706,6 +1729,44 @@ class Faro {
     }
     return exception;
   }
+
+  /// Android does not record the exception class of a Java crash. The type
+  /// comes from the trace when it names a signal or a class, and falls back to
+  /// a generic name when it does not.
+  ///
+  /// A native tombstone is text before Android 12 and a protobuf from Android
+  /// 12. The protobuf keeps the signal name as a plain string, so a known
+  /// signal name is matched anywhere in the trace.
+  static String _androidCrashType(String reason, String? trace) {
+    final text = trace ?? '';
+    final signal =
+        RegExp(r'signal \d+ \((SIG[A-Z0-9]+)').firstMatch(text) ??
+        _tombstoneSignalName.firstMatch(text);
+    if (signal != null) {
+      return signal.group(1)!;
+    }
+    final firstLine = text
+        .split('\n')
+        .map((line) => line.trim())
+        .firstWhere((line) => line.isNotEmpty, orElse: () => '');
+    final exceptionClass = RegExp(
+      r'^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)(?::|$)',
+    ).firstMatch(firstLine);
+    if (exceptionClass != null) {
+      return exceptionClass.group(1)!;
+    }
+    return reason == 'CRASH_NATIVE'
+        ? _unknownNativeCrashType
+        : _unknownAndroidCrashType;
+  }
+
+  static final _tombstoneSignalName = RegExp(
+    '(SIGABRT|SIGBUS|SIGFPE|SIGILL|SIGSEGV|SIGSTKFLT|SIGSYS|SIGTRAP)',
+  );
+
+  static const _unknownAndroidCrashType = 'java.lang.Throwable';
+  static const _unknownNativeCrashType = 'NativeCrash';
+  static const _unknownIOSCrashType = 'UnknownCrash';
 
   Future<bool> _sendRecoveredCrash(
     FaroException exception,

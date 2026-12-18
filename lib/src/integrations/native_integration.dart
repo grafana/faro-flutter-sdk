@@ -8,6 +8,7 @@ import 'package:faro/src/core/pod.dart';
 import 'package:faro/src/faro.dart';
 import 'package:faro/src/integrations/process_vitals.dart';
 import 'package:faro/src/models/event.dart';
+import 'package:faro/src/models/exception.dart';
 import 'package:faro/src/models/log_level.dart';
 import 'package:faro/src/models/measurement.dart';
 import 'package:faro/src/session/session_activity_kind.dart';
@@ -291,20 +292,21 @@ class NativeIntegration with WidgetsBindingObserver implements Disposable {
     final anr = await Faro().nativeChannel?.getANRStatus();
 
     if (anr != null && anr.isNotEmpty) {
-      // Push the ANR count as a measurement
-      _pushVitalsMeasurement({'anr_count': anr.length}, 'anr');
-
-      // Log each ANR as a warning with its stacktrace
       for (final anrItem in anr) {
         try {
-          // Parse the JSON string to extract just the stacktrace
           final anrJson = jsonDecode(anrItem);
-          if (anrJson.containsKey('stacktrace')) {
-            Faro().pushError(
-              type: 'flutter_error',
-              value: 'ANR (Application Not Responding)',
-              context: {'stacktrace': anrJson['stacktrace']},
-              fatal: true,
+          final stacktrace = anrJson['stacktrace'];
+          if (stacktrace is String) {
+            _telemetryRouter.ingest(
+              TelemetryItem.fromException(
+                FaroException(
+                  'ANR',
+                  'Application Not Responding',
+                  {'raw': stacktrace},
+                  category: FaroExceptionCategory.hang,
+                ),
+              ),
+              activity: SessionActivityKind.passive,
             );
           }
         } catch (_) {}

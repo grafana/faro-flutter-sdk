@@ -112,9 +112,9 @@ public class ApplicationExitInfoExt {
     }
 
     /**
-     * Determine if an exit info should be filtered out based on specific criteria
-     * This filters out normal system terminations of background apps due to low memory
-     * or excessive resource usage
+     * Determine if an exit info should be filtered out based on specific criteria.
+     * An OS kill for low memory or excessive resource usage is reported only when
+     * the app was in use, so a kill of a cached or service process is filtered out.
      * @param exitInfo The exit info to check
      * @return true if the exit should be filtered out (not reported), false otherwise
      */
@@ -132,18 +132,12 @@ public class ApplicationExitInfoExt {
     }
 
     static boolean shouldBeFilteredOut(int reason, int status, int importance) {
-        if (reason == ApplicationExitInfo.REASON_LOW_MEMORY) {
+        if (reason == ApplicationExitInfo.REASON_LOW_MEMORY
+                || reason == ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE) {
             // LMKD and zygote update exit records independently, so Android can
             // expose the same low-memory kill with status 0 or SIGKILL.
             return importance >= ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE;
         }
-
-        // Status code 0 (normal exit) + importance > 300 (background)
-        boolean isBackgroundNormalExit = status == 0
-                && importance > ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE;
-
-        // Preserve the existing filtering behavior for excessive resource usage.
-        return isBackgroundNormalExit
-                && reason == ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE;
+        return false;
     }
 }

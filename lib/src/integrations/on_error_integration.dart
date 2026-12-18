@@ -1,6 +1,7 @@
 import 'dart:ui';
 
-import 'package:faro/src/faro.dart';
+import 'package:faro/src/integrations/exception_reporting.dart';
+import 'package:faro/src/models/exception.dart';
 
 class OnErrorIntegration {
   ErrorCallback? _defaultOnError;
@@ -9,9 +10,10 @@ class OnErrorIntegration {
   void call() {
     _defaultOnError = PlatformDispatcher.instance.onError;
     _onErrorIntegration = (exception, stackTrace) {
-      Faro().pushError(
-        type: 'flutter_error',
+      reportException(
+        type: exception.runtimeType.toString(),
         value: exception.toString(),
+        category: FaroExceptionCategory.unhandledError,
         stacktrace: stackTrace,
       );
       if (_defaultOnError != null) {

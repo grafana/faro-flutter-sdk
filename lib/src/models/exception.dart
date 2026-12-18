@@ -29,6 +29,44 @@ class StackFrames {
   }
 }
 
+/// What happened to the app when an exception was reported.
+///
+/// Consumers read the category, not the exception `type`, to tell a crash from
+/// a hang or an error.
+enum FaroExceptionCategory {
+  /// An unhandled exception or signal ended the process. Reported on the next
+  /// launch.
+  crash('crash'),
+
+  /// The main thread did not respond.
+  hang('hang'),
+
+  /// The OS ended the app for a resource reason while the app was in use.
+  osKill('os_kill'),
+
+  /// App code caught the error and reported it, for example with
+  /// `Faro().pushError`.
+  handledError('handled_error'),
+
+  /// The error reached a global handler and the process survived.
+  unhandledError('unhandled_error');
+
+  const FaroExceptionCategory(this.value);
+
+  /// The value sent in the payload.
+  final String value;
+
+  /// Returns the category for a payload [value], or null when it is unknown.
+  static FaroExceptionCategory? fromValue(Object? value) {
+    for (final category in values) {
+      if (category.value == value) {
+        return category;
+      }
+    }
+    return null;
+  }
+}
+
 class FaroException {
   /// Create a FaroException with specified type, value, and optional stacktrace and context
   FaroException(
@@ -37,6 +75,8 @@ class FaroException {
     this.stacktrace, {
     this.context,
     this.trace,
+    this.category = FaroExceptionCategory.handledError,
+    @Deprecated('Use category. The SDK no longer sends fatal.')
     this.fatal = false,
   });
 
@@ -45,6 +85,9 @@ class FaroException {
     value = json['value'];
     timestamp = json['timestamp'];
     trace = json['trace'];
+    category = FaroExceptionCategory.fromValue(json['category']);
+    // A payload stored by an older SDK has no category. Keep its fatal flag so
+    // the receiver can still classify it when the payload is sent again.
     fatal = json['fatal'] == true;
 
     // Safely handle stacktrace - maintain as Map<String, dynamic>
@@ -110,6 +153,10 @@ class FaroException {
   Map<String, dynamic>? stacktrace;
   Map<String, dynamic>? trace;
   Map<String, String>? context;
+  FaroExceptionCategory? category;
+
+  /// Only set when read from a payload that an older SDK stored.
+  @Deprecated('Use category. The SDK no longer sends fatal.')
   bool fatal = false;
   UserActionContext? action;
   String timestamp = DateTime.now().toUtc().toIso8601String();
@@ -120,7 +167,12 @@ class FaroException {
     map['type'] = type;
     map['value'] = value;
     map['timestamp'] = timestamp;
-    map['fatal'] = fatal;
+    if (category != null) {
+      map['category'] = category!.value;
+      // ignore: deprecated_member_use_from_same_package
+    } else if (fatal) {
+      map['fatal'] = true;
+    }
     if (stacktrace != null) {
       map['stacktrace'] = stacktrace;
     }

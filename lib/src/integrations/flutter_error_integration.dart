@@ -1,4 +1,5 @@
-import 'package:faro/src/faro.dart';
+import 'package:faro/src/integrations/exception_reporting.dart';
+import 'package:faro/src/models/exception.dart';
 import 'package:flutter/foundation.dart';
 
 class FlutterErrorIntegration {
@@ -9,9 +10,10 @@ class FlutterErrorIntegration {
   void call() {
     _defaultOnError = FlutterError.onError;
     _onErrorIntegration = (details) async {
-      Faro().pushError(
-        type: 'flutter_error',
+      reportException(
+        type: details.exception.runtimeType.toString(),
         value: details.exceptionAsString(),
+        category: FaroExceptionCategory.unhandledError,
         stacktrace: details.stack,
       );
 

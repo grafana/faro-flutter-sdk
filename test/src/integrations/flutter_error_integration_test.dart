@@ -72,7 +72,8 @@ void main() {
                 () => mockBatchTransport.addExceptions(captureAny()),
               ).captured.single
               as FaroException;
-      expect(exception.type, 'flutter_error');
+      expect(exception.type, 'FlutterError');
+      expect(exception.category, FaroExceptionCategory.unhandledError);
       expect(exception.value, 'Test Error');
       expect(exception.stacktrace, isEmpty);
       verify(() => mockFunctions.defaultOnError(detailsWithoutStack)).called(1);

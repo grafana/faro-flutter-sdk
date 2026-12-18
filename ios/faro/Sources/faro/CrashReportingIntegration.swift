@@ -112,25 +112,28 @@ internal struct RumExceptionFormat{
     let value: String?
     let stacktrace: Dictionary<String,Any>
     let timestamp: String
-    let fatal: Bool
+    let nativeType: String?
 //    let context: Dictionary<String, String>?
     
     var jsonAbbreviation : [String: Any] {
-        return [
+        var json: [String: Any] = [
             "type": type ?? "",
             "value": value ?? "",
             "stacktrace": stacktrace,
             "timestamp": timestamp,
-            "fatal": fatal,
 //            "context": context ?? ""
         ]
+        if let nativeType = nativeType {
+            json["nativeType"] = nativeType
+        }
+        return json
     }
-    init(type: String?, value: String?, stacktrace: Dictionary<String, Any>, timestamp: String, fatal: Bool = false) {
+    init(type: String?, value: String?, stacktrace: Dictionary<String, Any>, timestamp: String, nativeType: String? = nil) {
         self.type = type
         self.value = value
         self.stacktrace = stacktrace
         self.timestamp = timestamp
-        self.fatal = fatal
+        self.nativeType = nativeType
 //        self.context = context
     }
     
@@ -253,7 +256,7 @@ internal struct CrashReportExporter{
 
         return (RumExceptionFormat(type: formattedType(for: crashReport), value: formattedValue(for: crashReport), stacktrace: ["frames":formattedStack(for: crashReport)],
                            timestamp: dateFormatter.string(from: timestamp),
-                           fatal: true
+                           nativeType: formattedNativeType(for: crashReport)
                            // TODO: add context: binaryImages, ThreadInfo,contextData, Meta,truncation
                            //                           context: [
                            //                            "binaryImages": "",
@@ -264,7 +267,17 @@ internal struct CrashReportExporter{
         
     }
     
+    /// The language exception name when the crash came from an uncaught
+    /// exception, otherwise the signal name.
     private func formattedType(for crashReport: CrashReport) -> String {
+        if let exceptionName = crashReport.exceptionInfo?.name, !exceptionName.isEmpty {
+            return exceptionName
+        }
+        return crashReport.signalInfo?.name ?? unknown
+    }
+
+    /// The signal name and code, for example `SIGSEGV (SEGV_MAPERR)`.
+    private func formattedNativeType(for crashReport: CrashReport) -> String {
         return "\(crashReport.signalInfo?.name ?? unknown) (\(crashReport.signalInfo?.code ?? unknown))"
     }
     

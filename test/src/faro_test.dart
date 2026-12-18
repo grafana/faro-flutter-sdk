@@ -1669,7 +1669,7 @@ void main() {
       final flutterErrorDetails = FlutterErrorDetails(
         exception: FlutterError('Test Error'),
       );
-      const errorType = 'flutter_error';
+      const errorType = 'FlutterError';
       Faro().pushError(
         type: errorType,
         value: flutterErrorDetails.exception.toString(),
@@ -1680,17 +1680,21 @@ void main() {
                 () => mockBatchTransport.addExceptions(captureAny()),
               ).captured.single
               as FaroException;
-      expect(capturedException.fatal, isFalse);
+      expect(capturedException.category, FaroExceptionCategory.handledError);
+      expect(capturedException.toJson()['category'], 'handled_error');
+      expect(capturedException.toJson(), isNot(contains('fatal')));
     });
 
-    test('send fatal Error Logs', () {
-      Faro().pushError(type: 'crash', value: 'Native crash', fatal: true);
+    test('pushError ignores the deprecated fatal flag', () {
+      // ignore: deprecated_member_use_from_same_package
+      Faro().pushError(type: 'StateError', value: 'Bad state', fatal: true);
       final capturedException =
           verify(
                 () => mockBatchTransport.addExceptions(captureAny()),
               ).captured.single
               as FaroException;
-      expect(capturedException.fatal, isTrue);
+      expect(capturedException.category, FaroExceptionCategory.handledError);
+      expect(capturedException.toJson(), isNot(contains('fatal')));
     });
 
     group('with an outbox on the primary collector', () {
@@ -1726,7 +1730,7 @@ void main() {
                 as Map<String, dynamic>;
         final exception =
             (payload['exceptions'] as List).single as Map<String, dynamic>;
-        expect(exception['context']['stacktrace'], 'original trace');
+        expect(exception['stacktrace']['raw'], 'original trace');
         verifyNever(() => mockFaroTransport.sendHistoricalAcknowledged(any()));
         verify(() => mockBaseTransport.send(any())).called(1);
       });
@@ -1770,8 +1774,11 @@ java.lang.NullPointerException: test crash
       await Faro().reportAndroidCrashesForTesting([crashReport]);
 
       final capturedException = recoveredException();
-      expect(capturedException['fatal'], isTrue);
-      expect(capturedException['context']['stacktrace'], nativeTrace);
+      expect(capturedException['type'], 'java.lang.NullPointerException');
+      expect(capturedException['category'], 'crash');
+      expect(capturedException, isNot(contains('fatal')));
+      expect(capturedException['stacktrace'], {'raw': nativeTrace});
+      expect(capturedException['context'], isNot(contains('stacktrace')));
     });
 
     test('native Android crash carries no dynamic device state', () async {
@@ -1939,10 +1946,10 @@ java.lang.NullPointerException: test crash
       await Faro().reportAndroidCrashesForTesting([crashReport]);
 
       final capturedException = recoveredException();
-      expect(capturedException['context']['stacktrace'], nativeTrace);
+      expect(capturedException['stacktrace'], {'raw': nativeTrace});
     });
 
-    test('native Android crash keeps the missing trace fallback', () async {
+    test('native Android crash without a trace has no stacktrace', () async {
       final crashReport = json.encode({
         'reason': 'CRASH',
         'status': 0,
@@ -1955,8 +1962,147 @@ java.lang.NullPointerException: test crash
       await Faro().reportAndroidCrashesForTesting([crashReport]);
 
       final capturedException = recoveredException();
-      expect(capturedException['context']['stacktrace'], 'No stacktrace');
+      expect(capturedException['type'], 'java.lang.Throwable');
+      expect(capturedException['category'], 'crash');
+      expect(capturedException['stacktrace'], isEmpty);
+      expect(capturedException['context'], isNot(contains('stacktrace')));
     });
+
+    test(
+      'native Android crash takes the type from the tombstone signal',
+      () async {
+        final crashReport = json.encode({
+          'reason': 'CRASH_NATIVE',
+          'status': 11,
+          'trace': '*** *** ***\npid: 1, tid: 1\nsignal 11 (SIGSEGV), code 1',
+          'timestamp': '1749080960296',
+          'importance': 100,
+          'processName': 'com.example.app',
+        });
+
+        await Faro().reportAndroidCrashesForTesting([crashReport]);
+
+        final capturedException = recoveredException();
+        expect(capturedException['type'], 'SIGSEGV');
+        expect(capturedException['category'], 'crash');
+        expect(capturedException['stacktrace']['raw'], contains('SIGSEGV'));
+      },
+    );
+
+    test(
+      'native Android crash takes the type from a protobuf tombstone',
+      () async {
+        // Android 12 and later return the tombstone as a protobuf. UTF-8
+        // decoding keeps the signal name but not the "signal 11" text.
+        final crashReport = json.encode({
+          'reason': 'CRASH_NATIVE',
+          'status': 0,
+          'trace':
+              '\u0008\u0001\u001a\u0005arm64\u0052\u0008SIGSEGV\u0010\u000b',
+          'timestamp': '1749080960296',
+          'importance': 100,
+          'processName': 'com.example.app',
+        });
+
+        await Faro().reportAndroidCrashesForTesting([crashReport]);
+
+        expect(recoveredException()['type'], 'SIGSEGV');
+      },
+    );
+
+    test('native Android crash without a signal uses a generic type', () async {
+      final crashReport = json.encode({
+        'reason': 'CRASH_NATIVE',
+        'status': 0,
+        'timestamp': '1749080960296',
+        'importance': 100,
+        'processName': 'com.example.app',
+      });
+
+      await Faro().reportAndroidCrashesForTesting([crashReport]);
+
+      final capturedException = recoveredException();
+      expect(capturedException['type'], 'NativeCrash');
+      expect(capturedException['category'], 'crash');
+    });
+
+    test('Android initialization failure is sent as a crash', () async {
+      final crashReport = json.encode({
+        'reason': 'INITIALIZATION_FAILURE',
+        'status': 0,
+        'timestamp': '1749080960296',
+        'importance': 100,
+        'processName': 'com.example.app',
+      });
+
+      await Faro().reportAndroidCrashesForTesting([crashReport]);
+
+      final capturedException = recoveredException();
+      expect(capturedException['category'], 'crash');
+      expect(capturedException['type'], 'java.lang.Throwable');
+    });
+
+    test('Android ANR exit is sent as an ANRKill hang', () async {
+      final crashReport = json.encode({
+        'reason': 'ANR',
+        'status': 0,
+        'description': 'user request after error',
+        'trace': 'main thread trace',
+        'timestamp': '1749080960296',
+        'importance': 100,
+        'processName': 'com.example.app',
+      });
+
+      await Faro().reportAndroidCrashesForTesting([crashReport]);
+
+      final capturedException = recoveredException();
+      expect(capturedException['type'], 'ANRKill');
+      expect(capturedException['value'], 'Application Not Responding');
+      expect(capturedException['category'], 'hang');
+      expect(capturedException, isNot(contains('fatal')));
+      expect(capturedException['stacktrace'], {'raw': 'main thread trace'});
+    });
+
+    test('Android ANR exit without a trace is still sent', () async {
+      final crashReport = json.encode({
+        'reason': 'ANR',
+        'status': 0,
+        'timestamp': '1749080960296',
+        'importance': 100,
+        'processName': 'com.example.app',
+      });
+
+      await Faro().reportAndroidCrashesForTesting([crashReport]);
+
+      final capturedException = recoveredException();
+      expect(capturedException['type'], 'ANRKill');
+      expect(capturedException['stacktrace'], isEmpty);
+    });
+
+    for (final kill in {
+      'LOW_MEMORY': 'LowMemoryKill',
+      'EXCESSIVE_RESOURCE_USAGE': 'ExcessiveResourceUsageKill',
+    }.entries) {
+      test('Android ${kill.key} exit is sent as an os_kill', () async {
+        final crashReport = json.encode({
+          'reason': kill.key,
+          'status': 9,
+          'trace': 'must not be sent',
+          'timestamp': '1749080960296',
+          'importance': 100,
+          'processName': 'com.example.app',
+        });
+
+        await Faro().reportAndroidCrashesForTesting([crashReport]);
+
+        final capturedException = recoveredException();
+        expect(capturedException['type'], kill.value);
+        expect(capturedException['value'], isEmpty);
+        expect(capturedException['category'], 'os_kill');
+        expect(capturedException, isNot(contains('fatal')));
+        expect(capturedException['stacktrace'], isEmpty);
+      });
+    }
 
     test('recovered crash is sent with the crashed session metadata', () async {
       Faro().transports = <BaseTransport>[mockFaroTransport];
@@ -2033,7 +2179,8 @@ java.lang.NullPointerException: test crash
           isSampled: true,
         );
         final crashReport = json.encode({
-          'type': 'SIGSEGV (SEGV_MAPERR)',
+          'type': 'SIGSEGV',
+          'nativeType': 'SIGSEGV (SEGV_MAPERR)',
           'value': 'Application crash: SIGSEGV',
           'stacktrace': {
             'frames': [
@@ -2041,7 +2188,6 @@ java.lang.NullPointerException: test crash
             ],
           },
           'timestamp': '2026-08-14T12:03:00.000Z',
-          'fatal': true,
         });
 
         await Faro().reportIOSCrashesForTesting([
@@ -2064,8 +2210,9 @@ java.lang.NullPointerException: test crash
         expect(payload['meta'], isNot(contains('user')));
         expect(payload['meta'], isNot(contains('view')));
         expect(payload['meta'], isNot(contains('page')));
-        expect(exception['type'], 'crash');
-        expect(exception['fatal'], isTrue);
+        expect(exception['type'], 'SIGSEGV');
+        expect(exception['category'], 'crash');
+        expect(exception, isNot(contains('fatal')));
         expect(exception['context']['nativeType'], 'SIGSEGV (SEGV_MAPERR)');
         expect(exception['context']['crashedSessionId'], 'crashed-session');
         expect(exception['stacktrace']['frames'], hasLength(1));
@@ -2135,6 +2282,7 @@ java.lang.NullPointerException: test crash
     test('iOS live-session fallback preserves the structured stack', () async {
       final crashReport = json.encode({
         'type': 'SIGABRT',
+        'nativeType': 'SIGABRT',
         'value': 'Application crash: SIGABRT',
         'stacktrace': {
           'frames': [
@@ -2153,8 +2301,9 @@ java.lang.NullPointerException: test crash
               ).captured.single
               as Map<String, dynamic>;
       final exception = payload['exceptions'][0] as Map<String, dynamic>;
-      expect(exception['type'], 'crash');
-      expect(exception['fatal'], isTrue);
+      expect(exception['type'], 'SIGABRT');
+      expect(exception['category'], 'crash');
+      expect(exception, isNot(contains('fatal')));
       expect(exception['context']['nativeType'], 'SIGABRT');
       expect(exception['stacktrace']['frames'], hasLength(1));
       verifyNever(() => mockBatchTransport.addExceptions(any()));

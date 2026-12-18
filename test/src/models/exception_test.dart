@@ -20,20 +20,20 @@ void main() {
       expect(exception.stacktrace, isA<Map<String, dynamic>>());
       expect(exception.context, isA<Map<String, String>>());
       expect(exception.context!['key'], equals('value'));
-      expect(exception.fatal, isFalse);
+      expect(exception.category, FaroExceptionCategory.handledError);
       expect(exception.timestamp, isNotNull);
     });
 
-    test('should create a fatal FaroException', () {
+    test('should create a FaroException with a category', () {
       final exception = FaroException(
-        'crash',
+        'SIGSEGV',
         'App crashed',
         null,
-        fatal: true,
+        category: FaroExceptionCategory.crash,
       );
 
-      expect(exception.fatal, isTrue);
-      expect(exception.toJson()['fatal'], isTrue);
+      expect(exception.toJson()['category'], 'crash');
+      expect(exception.toJson(), isNot(contains('fatal')));
     });
 
     test('should create a FaroException with null stacktrace', () {
@@ -70,7 +70,7 @@ void main() {
         'value': 'Error message',
         'stacktrace': {'frames': '[]'},
         'timestamp': '2023-01-01T12:00:00.000Z',
-        'fatal': true,
+        'category': 'hang',
         'context': {'key': 'value'},
       };
 
@@ -81,8 +81,32 @@ void main() {
       expect(exception.stacktrace, isA<Map<String, dynamic>>());
       expect(exception.context, isA<Map<String, String>>());
       expect(exception.context!['key'], equals('value'));
-      expect(exception.fatal, isTrue);
+      expect(exception.category, FaroExceptionCategory.hang);
       expect(exception.timestamp, equals('2023-01-01T12:00:00.000Z'));
+    });
+
+    test('keeps the fatal flag of a payload stored without a category', () {
+      final exception = FaroException.fromJson({
+        'type': 'crash',
+        'value': 'App crashed',
+        'timestamp': '2023-01-01T12:00:00.000Z',
+        'fatal': true,
+      });
+
+      expect(exception.category, isNull);
+      expect(exception.toJson()['fatal'], isTrue);
+      expect(exception.toJson(), isNot(contains('category')));
+    });
+
+    test('ignores an unknown category in fromJson', () {
+      final exception = FaroException.fromJson({
+        'type': 'Error',
+        'value': 'message',
+        'timestamp': '2023-01-01T12:00:00.000Z',
+        'category': 'something_new',
+      });
+
+      expect(exception.category, isNull);
     });
 
     test('should handle null stacktrace field in fromJson', () {
@@ -226,7 +250,8 @@ void main() {
 
       expect(json['type'], equals('error_type'));
       expect(json['value'], equals('Error message'));
-      expect(json['fatal'], isFalse);
+      expect(json['category'], 'handled_error');
+      expect(json, isNot(contains('fatal')));
       expect(json['stacktrace'], isA<Map<String, dynamic>>());
       expect(json['context'], isA<Map<String, String>>());
       expect(encoded, isNotNull);

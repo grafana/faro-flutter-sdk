@@ -190,7 +190,7 @@ public final class SecondaryEngineSessionTest {
             assertEquals(Boolean.FALSE, crashResult.get("payloadPreviousSessionPresent"));
             assertNull(crashResult.get("payloadPreviousSession"));
             assertEquals(owner.report.sessionId, crashResult.get("crashedSessionId"));
-            assertEquals(Boolean.TRUE, crashResult.get("fatal"));
+            assertEquals("crash", crashResult.get("category"));
             assertEquals(replacement.report.sessionId, crashResult.get("liveSessionIdAfter"));
             assertEquals(1, ((Number) crashResult.get("crashPayloadCount")).intValue());
             assertNotEquals(secondary.report.sessionId, crashResult.get("payloadSessionId"));

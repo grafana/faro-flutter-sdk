@@ -9,11 +9,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Every exception now carries a `category`**: `crash`, `hang`, `os_kill`,
+  `handled_error` or `unhandled_error`. `pushError` sends `handled_error`. The
+  automatic error handlers send `unhandled_error`. See the Reference docs for
+  details ([#431](https://github.com/grafana/faro-flutter-sdk/issues/431)).
+
+- **Android OS kills are reported as exceptions.** An exit for low memory or
+  excessive resource use is sent with `category=os_kill` and the type
+  `LowMemoryKill` or `ExcessiveResourceUsageKill`, only when the app was in
+  use ([#431](https://github.com/grafana/faro-flutter-sdk/issues/431)).
+
 - **Migration guide for the removed `http_request` event.** Dashboards and
   queries built on the per-request `http_request` event, which stopped in
   0.12.0, can now map each of its fields to the `faro.tracing.fetch` event.
   Note that duration is now reported in nanoseconds. See the Reference docs for
   details ([#75](https://github.com/grafana/faro-flutter-sdk/issues/75)).
+
+### Changed
+
+- **Exceptions use the real error class as `type`.** Dart errors send the
+  class, such as `StateError`, instead of `flutter_error`. Android crashes send
+  the signal or class instead of `crash`, and iOS crashes send the exception
+  name or signal. **Dashboards and alerts that filter on `type=flutter_error`
+  or `type=crash` must use `category` instead**
+  ([#431](https://github.com/grafana/faro-flutter-sdk/issues/431)).
+
+- **Android stacks are sent in `stacktrace.raw`**, not in `context`
+  ([#431](https://github.com/grafana/faro-flutter-sdk/issues/431)).
+
+- **Android ANRs are reported as `category=hang`.** The watchdog sends
+  `type=ANR`. An ANR exit on the next launch sends `type=ANRKill` and is no
+  longer reported as a crash. The SDK sends both, and the receiver removes the
+  duplicate ([#431](https://github.com/grafana/faro-flutter-sdk/issues/431)).
+
+- **Android resource-use kills of a service or cached process are no longer
+  sent.** Low-memory kills already followed this rule
+  ([#431](https://github.com/grafana/faro-flutter-sdk/issues/431)).
+
+### Deprecated
+
+- **The `fatal` argument of `pushError` and `FaroException.fatal`.** The SDK
+  no longer sends `fatal`. Use `category`
+  ([#431](https://github.com/grafana/faro-flutter-sdk/issues/431)).
+
+### Removed
+
+- **The `anr` measurement.** An ANR is now one exception with
+  `category=hang` ([#431](https://github.com/grafana/faro-flutter-sdk/issues/431)).
 
 ### Fixed
 
