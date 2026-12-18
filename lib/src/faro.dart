@@ -15,6 +15,7 @@ import 'package:faro/src/device_info/dynamic_device_state_provider.dart';
 import 'package:faro/src/device_info/platform_info_provider.dart';
 import 'package:faro/src/device_info/session_attributes_provider.dart';
 import 'package:faro/src/faro_widgets_binding_observer.dart';
+import 'package:faro/src/integrations/app_lifecycle_integration.dart';
 import 'package:faro/src/integrations/flutter_error_integration.dart';
 import 'package:faro/src/integrations/http_tracking_filter.dart';
 import 'package:faro/src/integrations/http_url_redaction_policy.dart';
@@ -357,18 +358,38 @@ class Faro {
 
     _widgetsBindingObserver = FaroWidgetsBindingObserver(
       nativeIntegration: _nativeIntegration,
-      sessionManager: sessionManager,
       onAppBackgrounded: _flushSessionPersistence,
       reportWarmStart: !_platformInfoProvider.isWeb,
       onAppForegrounded: _replayOutbox,
     );
     WidgetsBinding.instance.addObserver(_widgetsBindingObserver!);
+    _startAppLifecycle();
     if (optionsConfiguration.enableUiActivityMonitoring) {
       _userActionUiActivityMonitor.attach();
       _didAttachUiActivityMonitor = true;
     }
     _isInitialized = true;
     unawaited(_replayOutbox());
+  }
+
+  /// Starts the `device.app.lifecycle` events, read from native code.
+  ///
+  /// Only Android and iOS define the event, so web and desktop send none. Only
+  /// the engine that owns the process state sends them, because the lifecycle
+  /// belongs to the process, not to one engine.
+  void _startAppLifecycle() {
+    final AppLifecyclePlatform platform;
+    if (_isIOSPlatform()) {
+      platform = AppLifecyclePlatform.ios;
+    } else if (_isAndroidPlatform()) {
+      platform = AppLifecyclePlatform.android;
+    } else {
+      return;
+    }
+    if (!_ownsProcessState) {
+      return;
+    }
+    pod.resolve(appLifecycleIntegrationProvider).start(platform);
   }
 
   Future<void> _replayOutbox() async {

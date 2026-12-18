@@ -1,22 +1,23 @@
 import 'dart:async';
 
-import 'package:faro/src/faro.dart';
 import 'package:faro/src/integrations/native_integration.dart';
-import 'package:faro/src/session/session_activity_kind.dart';
-import 'package:faro/src/session/session_manager.dart';
 import 'package:flutter/widgets.dart';
 
-/// Reports lifecycle telemetry and resumes pending SDK work on foregrounding.
+/// Measures warm starts and resumes pending SDK work on foregrounding.
+///
+/// It no longer reports lifecycle events or the session return. Flutter's
+/// `AppLifecycleState` follows the Flutter view: on iOS a full-screen native
+/// screen over it reads as leaving the app. `device.app.lifecycle` and the
+/// session return come from the native lifecycle instead (see
+/// `AppLifecycleIntegration`).
 class FaroWidgetsBindingObserver extends WidgetsBindingObserver {
-  /// Connects session transitions with background and foreground callbacks.
+  /// Connects background and foreground callbacks.
   FaroWidgetsBindingObserver({
     required NativeIntegration nativeIntegration,
-    required SessionManager sessionManager,
     required Future<void> Function() onAppBackgrounded,
     bool reportWarmStart = true,
     Future<void> Function()? onAppForegrounded,
   }) : _nativeIntegration = nativeIntegration,
-       _sessionManager = sessionManager,
        _onAppBackgrounded = onAppBackgrounded,
        _reportWarmStart = reportWarmStart,
        _onAppForegrounded = onAppForegrounded;
@@ -28,16 +29,14 @@ class FaroWidgetsBindingObserver extends WidgetsBindingObserver {
   /// Turned off on web, where the measurement would only cover the time to the
   /// next frame and is not comparable with mobile.
   final bool _reportWarmStart;
-  final SessionManager _sessionManager;
   final Future<void> Function() _onAppBackgrounded;
   final Future<void> Function()? _onAppForegrounded;
-  AppLifecycleState? _previousState;
 
   /// Whether the app has left the foreground since it last resumed.
   ///
-  /// A foreground return is meaningful session activity and may also be a warm
-  /// start. Requiring a prior background state excludes the `resumed` callback
-  /// that merely completes app launch and transient focus changes.
+  /// A foreground return may be a warm start. Requiring a prior background
+  /// state excludes the `resumed` callback that merely completes app launch
+  /// and transient focus changes.
   bool _hasLeftForeground = false;
 
   // A post-frame callback cannot be removed once it has been queued.
@@ -53,7 +52,6 @@ class FaroWidgetsBindingObserver extends WidgetsBindingObserver {
     if (backgrounded) {
       _hasLeftForeground = true;
     } else if (state == AppLifecycleState.resumed && _hasLeftForeground) {
-      _sessionManager.checkSession(activity: SessionActivityKind.meaningful);
       _hasLeftForeground = false;
       if (_reportWarmStart) {
         final warmReturn = Object();
@@ -67,21 +65,12 @@ class FaroWidgetsBindingObserver extends WidgetsBindingObserver {
         });
       }
     }
-
-    Faro().pushEvent(
-      'app_lifecycle_changed',
-      attributes: {
-        'fromState': _previousState?.name ?? '',
-        'toState': state.name,
-      },
-    );
     if (state != AppLifecycleState.resumed) {
       unawaited(_onAppBackgrounded());
     } else {
       final onForegrounded = _onAppForegrounded;
       if (onForegrounded != null) unawaited(onForegrounded());
     }
-    _previousState = state;
   }
 
   /// Whether [state] means the app is no longer showing.

@@ -760,10 +760,59 @@ but only meaningful work refreshes the 15-minute inactivity window.
 | Navigation and screen updates from `FaroNavigationObserver` or `setViewMeta` | Meaningful | Refreshes inactivity |
 | `startUserAction` | Meaningful | Refreshes inactivity in the foreground or background |
 | Spans linked to an active user action | Meaningful | Refreshes inactivity |
-| Return to `AppLifecycleState.resumed` | Meaningful | Checks expiry first, then refreshes the valid session |
+| Return to the foreground (`device.app.lifecycle` with `foreground`, from the native lifecycle) | Meaningful | Checks expiry first, then refreshes the valid session |
 | `pushEvent`, `pushLog`, `pushError`, and `pushMeasurement` | Passive | Checks expiry but does not refresh inactivity |
 | Unmarked HTTP and custom spans | Passive | Checks expiry but does not refresh inactivity |
 | Session events, other lifecycle events, asset loads, and automatic vitals | Passive | Checks expiry but does not refresh inactivity |
+
+**App lifecycle.** On Android and iOS, Faro sends the OpenTelemetry
+`device.app.lifecycle` event with one attribute, read from the platform in the
+plugin's native code rather than from Flutter's `AppLifecycleState`:
+
+- **iOS:** `ios.app.state` is `active`, `inactive`, `foreground`, `background`
+  or `terminate`, from the five `UIApplication` notifications.
+- **Android:** `android.app.state` is `created` before any activity of the
+  process has been visible, `foreground` when the first activity starts and
+  `background` when the last one stops. A configuration change is not a
+  change.
+
+The first event is the state when the process started observing. After that, an
+event is sent only when the state changes, with the time the platform reported
+it. On iOS the starting state is `active` or `background`, and `inactive` sends
+no starting state: the first change is the first event. So at a foreground
+launch an app without scenes, which is `inactive`, sends `active` first, and a
+scene-based app sends `background`, then `foreground` and `active`. Otherwise
+`inactive` is only sent when the app resigns active. Only `foreground` after
+another state counts as a return to the app. Web sends no lifecycle event.
+
+On Android the plugin starts observing from its content provider, before any
+activity exists, so a cold start sends `created`. If observation starts later
+and can't tell `created` from `background`, no starting state is sent and the
+first change is the first event.
+
+A `background` event sends the open batch at once, to every transport at the
+same time, so telemetry recorded just before the app is suspended or killed
+doesn't wait for the next batch interval. On iOS the plugin holds a
+`UIApplication` background task from each `background` until every transport has
+finished with every batch sent so far, including one that was already on its
+way, so the app isn't suspended first. That includes a `background` recorded
+while Faro isn't listening, as when the app launches into the background, the
+user leaves during startup, or a push handler's engine that started Faro has
+finished: the task is begun when the state is recorded and ends once Faro has
+received the state and sent the batch. The task ends after 10 seconds if no
+engine has received the state by then. If it ends that way, or runs out, while
+the app is in the background and before an engine received the state, after the
+app has been in the foreground, later `background` notifications hold none until
+Faro listens again. A launch into the background that ends this way, as when a
+push handler's engine doesn't start Faro, still holds a task after the user
+opens the app. If iOS gives a later `background` no task, the one held covers
+it. With offline storage on, the collector has finished once a batch is saved,
+and it is delivered from storage; without it, once the collector has answered.
+If iOS runs out of background time first, it ends the task and a send may not
+complete. When more than one engine sends lifecycle events, the task lasts until
+each of them has finished; an engine that stops listening before then leaves the
+task to end when iOS runs out of time. Android sends the batches without a
+background task, and app extensions hold none.
 
 Use `startUserAction` when application work should explicitly keep a session
 active. Network work refreshes inactivity only when its span is linked to that

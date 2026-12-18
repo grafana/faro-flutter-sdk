@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:faro/src/configurations/batch_config.dart';
 import 'package:faro/src/configurations/faro_config.dart';
 import 'package:faro/src/core/current_time_provider.dart';
@@ -5,6 +7,7 @@ import 'package:faro/src/core/pod.dart';
 import 'package:faro/src/data_collection_policy.dart';
 import 'package:faro/src/faro.dart';
 import 'package:faro/src/faro_widgets_binding_observer.dart';
+import 'package:faro/src/integrations/app_lifecycle_integration.dart';
 import 'package:faro/src/integrations/native_integration.dart';
 import 'package:faro/src/models/models.dart';
 import 'package:faro/src/native_platform_interaction/faro_native_methods.dart';
@@ -135,9 +138,32 @@ void main() {
     FaroWidgetsBindingObserver buildLifecycleObserver() {
       return FaroWidgetsBindingObserver(
         nativeIntegration: pod.resolve(nativeIntegrationProvider),
-        sessionManager: pod.resolve(sessionManagerProvider),
         onAppBackgrounded: () async {},
       );
+    }
+
+    /// Drives `device.app.lifecycle` as the native side would.
+    Future<void> nativeLifecycle(
+      AppLifecyclePlatform platform,
+      List<String> states, {
+      bool startingState = false,
+    }) async {
+      final controller = StreamController<Object?>();
+      addTearDown(controller.close);
+      final integration = AppLifecycleIntegration(
+        telemetryRouter: pod.resolve(telemetryRouterProvider),
+        sessionManager: pod.resolve(sessionManagerProvider),
+        openStream: () => controller.stream,
+      )..start(platform);
+      addTearDown(integration.dispose);
+      for (final (index, state) in states.indexed) {
+        controller.add({
+          'state': state,
+          'timestampMillis': now.millisecondsSinceEpoch,
+          'isStartingState': startingState && index == 0,
+        });
+      }
+      await Future<void>.delayed(Duration.zero);
     }
 
     void ingestVitals() {
@@ -503,12 +529,26 @@ void main() {
       () async {
         await initFaro();
         final initialSessionId = Faro().meta.session?.id;
-        final observer = buildLifecycleObserver();
+        final controller = StreamController<Object?>();
+        addTearDown(controller.close);
+        final integration = AppLifecycleIntegration(
+          telemetryRouter: pod.resolve(telemetryRouterProvider),
+          sessionManager: pod.resolve(sessionManagerProvider),
+          openStream: () => controller.stream,
+        )..start(AppLifecyclePlatform.android);
+        addTearDown(integration.dispose);
+        void native(String state) => controller.add({
+          'state': state,
+          'timestampMillis': now.millisecondsSinceEpoch,
+        });
 
-        observer.didChangeAppLifecycleState(AppLifecycleState.paused);
+        native('foreground');
+        native('background');
+        await Future<void>.delayed(Duration.zero);
         now = now.add(const Duration(minutes: 15));
         clearInteractions(mockBatchTransport);
-        observer.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        native('foreground');
+        await Future<void>.delayed(Duration.zero);
 
         final rotatedSessionId = Faro().meta.session?.id;
         expect(rotatedSessionId, isNot(initialSessionId));
@@ -536,13 +576,61 @@ void main() {
               that: isA<Event>().having(
                 (event) => event.name,
                 'name',
-                'app_lifecycle_changed',
+                'device.app.lifecycle',
               ),
             ),
           ),
         ]);
       },
     );
+
+    test('the native foreground refreshes inactivity', () async {
+      await initFaro();
+      final manager = pod.resolve(sessionManagerProvider);
+      await nativeLifecycle(AppLifecyclePlatform.android, ['created']);
+      now = now.add(const Duration(minutes: 5));
+      await nativeLifecycle(AppLifecyclePlatform.android, [
+        'created',
+        'foreground',
+      ]);
+
+      expect(manager.lastActivityAt, now);
+    });
+
+    test('other lifecycle states and the starting state are passive', () async {
+      await initFaro();
+      final manager = pod.resolve(sessionManagerProvider);
+      final initialActivityAt = manager.lastActivityAt;
+      now = now.add(const Duration(minutes: 5));
+      // A starting `foreground` is not a return.
+      await nativeLifecycle(AppLifecyclePlatform.android, [
+        'foreground',
+      ], startingState: true);
+      await nativeLifecycle(AppLifecyclePlatform.ios, [
+        'active',
+        'inactive',
+        'active',
+        'inactive',
+        'background',
+        'terminate',
+      ]);
+
+      expect(manager.lastActivityAt, initialActivityAt);
+    });
+
+    test('Flutter lifecycle callbacks no longer refresh the session', () async {
+      await initFaro();
+      final manager = pod.resolve(sessionManagerProvider);
+      final initialActivityAt = manager.lastActivityAt;
+      final observer = buildLifecycleObserver();
+
+      now = now.add(const Duration(minutes: 5));
+      observer.didChangeAppLifecycleState(AppLifecycleState.paused);
+      observer.didChangeAppLifecycleState(AppLifecycleState.resumed);
+
+      expect(manager.lastActivityAt, initialActivityAt);
+      expect(capturedEventNames(), isNot(contains('app_lifecycle_changed')));
+    });
 
     test('generic telemetry remains passive before the timeout', () async {
       await initFaro();
