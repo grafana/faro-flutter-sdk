@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Migration guide for the removed `http_request` event.** Dashboards and
+  queries built on the per-request `http_request` event, which stopped in
+  0.12.0, can now map each of its fields to the `faro.tracing.fetch` event.
+  Note that duration is now reported in nanoseconds. See the Reference docs for
+  details ([#75](https://github.com/grafana/faro-flutter-sdk/issues/75)).
+
+### Fixed
+
+- **Tap events now describe the widget the user tapped.** Before, a tap could
+  be reported with the `element_description` and `element_type` of a widget on
+  a page further down the navigation stack, or under a dialog
+  ([#154](https://github.com/grafana/faro-flutter-sdk/issues/154)).
+
 ### Changed
 
 - **`app_lifecycle_changed` is replaced by the OpenTelemetry

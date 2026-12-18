@@ -117,7 +117,11 @@ class _FaroUserInteractionWidgetState extends State<FaroUserInteractionWidget> {
       return null;
     }
     final rootRenderObject = rootElement.renderObject;
-    if (rootRenderObject == null || !rootRenderObject.attached) {
+    if (rootRenderObject is! RenderBox || !rootRenderObject.attached) {
+      return null;
+    }
+    final hitRenderObjects = _hitRenderObjects(rootRenderObject, position);
+    if (hitRenderObjects == null) {
       return null;
     }
     UserInteractionProperties? tappedWidget;
@@ -132,14 +136,7 @@ class _FaroUserInteractionWidgetState extends State<FaroUserInteractionWidget> {
           (renderObject is RenderSliver && renderObject.geometry == null)) {
         return;
       }
-      var hitFound = true;
       try {
-        if (renderObject is RenderPointerListener) {
-          hitFound = renderObject.hitTest(
-            BoxHitTestResult(),
-            position: position,
-          );
-        }
         final transform = renderObject.getTransformTo(rootRenderObject);
         final paintBounds = MatrixUtils.transformRect(
           transform,
@@ -154,16 +151,34 @@ class _FaroUserInteractionWidgetState extends State<FaroUserInteractionWidget> {
         return;
       }
 
-      tappedWidget = _getWidgetFromElement(element);
+      // Covered routes stay mounted and keep their layout, so a widget can sit
+      // under the tap without receiving it. Only a widget that the tap
+      // actually hit can be the tapped element.
+      if (hitRenderObjects.contains(renderObject)) {
+        tappedWidget = _getWidgetFromElement(element);
+      }
 
-      if (tappedWidget == null || !hitFound) {
-        tappedWidget = null;
+      if (tappedWidget == null) {
         element.visitChildElements(elementFind);
       }
     }
 
     rootElement.visitChildElements(elementFind);
     return tappedWidget;
+  }
+
+  /// Returns the render objects that a tap at [position] hits, the same way
+  /// Flutter dispatches the tap, or `null` when hit testing is unavailable.
+  Set<Object>? _hitRenderObjects(RenderBox root, Offset position) {
+    final result = BoxHitTestResult();
+    try {
+      root.hitTest(result, position: position);
+    } catch (_) {
+      // Geometry can be unavailable while routes are being initialized or
+      // changed. Skip this tap without interrupting it.
+      return null;
+    }
+    return {for (final entry in result.path) entry.target};
   }
 
   String _getElementDescription(Element element, {bool allowText = true}) {

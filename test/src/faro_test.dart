@@ -936,33 +936,37 @@ void main() {
           );
         }
 
+        final androidCrash = json.encode({
+          'reason': 'CRASH',
+          'status': 0,
+          'description': 'Native crash',
+          'timestamp': '${crashTime.millisecondsSinceEpoch}',
+          'importance': 100,
+          'processName': 'com.example.app',
+        });
+
         void stubAndroidCrash() {
           stubRuntimeInfo(ownsPersistence: true);
           Faro().iosPlatformResolver = () => false;
           Faro().androidPlatformResolver = () => true;
-          when(() => mockFaroNativeMethods.getCrashReport()).thenAnswer(
-            (_) async => <String>[
-              json.encode({
-                'reason': 'CRASH',
-                'status': 0,
-                'description': 'Native crash',
-                'timestamp': '${crashTime.millisecondsSinceEpoch}',
-                'importance': 100,
-                'processName': 'com.example.app',
-              }),
-            ],
-          );
+          when(
+            () => mockFaroNativeMethods.getCrashReport(),
+          ).thenAnswer((_) async => <String>[androidCrash]);
         }
 
         test('is sent after a relaunch, then dropped from the store', () async {
           await seedWithDeviceState();
-          stubAndroidCrash();
+          stubRuntimeInfo(ownsPersistence: true);
+          await Faro().init(optionsConfiguration: createConfig());
+          final seededSession = await storedSeededSession();
 
-          await Faro().init(
-            optionsConfiguration: createConfig(enableCrashReporting: true),
-          );
-          await untilCalled(
-            () => mockFaroTransport.sendHistoricalAcknowledged(any()),
+          // Awaited rather than left to init(), so the store is read only
+          // after the SDK's write. On Windows a read during the write makes
+          // the SDK's rename of the file fail.
+          await Faro().reportAndroidCrashesForTesting(
+            [androidCrash],
+            recoveredSessions: [seededSession],
+            processIdentifier: 'com.example.app',
           );
 
           final payload =
@@ -982,14 +986,42 @@ void main() {
           );
           expect(payload['meta']['network'], {'connection_type': 'cell'});
 
-          // The store is a real file, so the write can outlast
-          // pumpEventQueue().
-          for (var attempt = 0; attempt < 100; attempt++) {
-            if ((await storedSeededSession()).dynamicDeviceState == null) break;
-            await Future<void>.delayed(const Duration(milliseconds: 20));
-          }
           expect((await storedSeededSession()).dynamicDeviceState, isNull);
         });
+
+        test(
+          'init reads the Android crash and sends the stored state',
+          () async {
+            await seedWithDeviceState();
+            stubAndroidCrash();
+            // Not accepted, so the SDK writes nothing to the store after the
+            // send, and this test never touches the file while it is written.
+            when(
+              () => mockFaroTransport.sendHistoricalAcknowledged(any()),
+            ).thenAnswer((_) async => false);
+
+            await Faro().init(
+              optionsConfiguration: createConfig(enableCrashReporting: true),
+            );
+            await untilCalled(
+              () => mockFaroTransport.sendHistoricalAcknowledged(any()),
+            );
+
+            verify(() => mockFaroNativeMethods.getCrashReport()).called(1);
+            final payload =
+                verify(
+                      () => mockFaroTransport.sendHistoricalAcknowledged(
+                        captureAny(),
+                      ),
+                    ).captured.single
+                    as Map<String, dynamic>;
+            expect(payload['meta']['session']['id'], 'persisted-session');
+            expect(
+              payload['meta']['device'],
+              containsPair('battery_level', 12),
+            );
+          },
+        );
 
         test('stays stored when the crash is not accepted', () async {
           await seedWithDeviceState();
