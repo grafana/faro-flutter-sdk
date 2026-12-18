@@ -399,10 +399,51 @@ struct AppLifecycleTrackerTests {
 
     scheduler.runAll()
     #expect(tasks.ended == tasks.ids)
+  }
+
+  @Test("after a grace period ends in the background of a shown app, the next background holds none")
+  func gracePeriodEndingAfterTheAppWasShown() {
+    let center = NotificationCenter()
+    let tasks = FakeBackgroundTasks()
+    let scheduler = FakeScheduler()
+    let tracker = makeTracker(
+      center: center, state: .active, backgroundTasks: tasks, scheduler: scheduler
+    )
+    tracker.start()
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    scheduler.runAll()
+    #expect(tasks.ended == tasks.ids)
+
     // Dart isn't coming, so the next background nobody receives holds none.
     center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
     center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
     #expect(tasks.ids.count == 1)
+  }
+
+  @Test("a background launch's grace period doesn't stop the tasks after the user opens the app")
+  func gracePeriodEndingBeforeTheAppWasShown() throws {
+    let center = NotificationCenter()
+    let tasks = FakeBackgroundTasks()
+    let scheduler = FakeScheduler()
+    // Launched into the background, as for a push, with no engine starting
+    // Faro.
+    let tracker = makeTracker(
+      center: center, state: .background, backgroundTasks: tasks, scheduler: scheduler
+    )
+    tracker.start()
+    scheduler.runAll()
+    #expect(tasks.ended == tasks.ids)
+
+    // The user opens the app, then leaves before Faro starts listening.
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    center.post(name: UIApplication.willResignActiveNotification, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 2)
+
+    let replay = tracker.addListener { _ in }.1
+    tracker.backgroundFlushFinished(timestampMillis: try #require(timestamp(replay.last)))
+    #expect(tasks.ended == tasks.ids)
   }
 
   @Test("a listener that attaches within the grace period keeps the task until it reports")
@@ -420,6 +461,31 @@ struct AppLifecycleTrackerTests {
     #expect(tasks.ended.isEmpty)
     tracker.backgroundFlushFinished(timestampMillis: try #require(timestamp(replay.first)))
     #expect(tasks.ended == tasks.ids)
+  }
+
+  @Test("after a background launch is opened, a grace period ending in the background stops later tasks")
+  func gracePeriodEndingAfterABackgroundLaunchWasOpened() {
+    let center = NotificationCenter()
+    let tasks = FakeBackgroundTasks()
+    let scheduler = FakeScheduler()
+    let tracker = makeTracker(
+      center: center, state: .background, backgroundTasks: tasks, scheduler: scheduler
+    )
+    tracker.start()
+    scheduler.runAll()
+
+    // The user opens the app and leaves, and Faro never starts.
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    center.post(name: UIApplication.willResignActiveNotification, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    scheduler.runAll()
+    #expect(tasks.ended == tasks.ids)
+
+    // So the app doesn't keep running each time it goes to the background.
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 2)
   }
 
   @Test("a grace period that ends in the foreground doesn't stop later tasks")

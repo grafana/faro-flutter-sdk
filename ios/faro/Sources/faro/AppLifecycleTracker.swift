@@ -32,10 +32,12 @@ import UIKit
 /// starting state of a launch into the background, holds a task too, for the
 /// listener that will get it. That task ends after `firstListenerGrace` if no
 /// listener has attached by then. If it ends that way, or runs out, in the
-/// background before any listener has attached, later records that nobody
-/// receives hold none, so an app where Dart never listens doesn't keep running
-/// each time it goes to the background. A grace period that ends in the
-/// foreground, as after a scene-based launch, only ends the task.
+/// background before any listener has attached, and `foreground` or `active`
+/// has been recorded, later records that nobody receives hold none, so an app
+/// where Dart never listens doesn't keep running each time it goes to the
+/// background. A grace period that ends in the foreground, as after a
+/// scene-based launch, or before either was recorded, as in a launch into the
+/// background whose engine doesn't start Faro, only ends the task.
 final class AppLifecycleTracker {
   /// An `ios.app.state` value.
   enum State: String, CaseIterable {
@@ -104,8 +106,12 @@ final class AppLifecycleTracker {
   private var hasHadListener = false
   /// Whether a task held for a record nobody had received ended in the
   /// background, by running out or after `firstListenerGrace`, before any
-  /// listener attached.
+  /// listener attached and after `foreground` or `active` was recorded.
   private var waitedForListenerInVain = false
+  /// Whether the app has been `foreground` or `active` in this process.
+  /// Until then, as in a launch into the background, Dart may not start
+  /// before the user opens the app, so a wait for it isn't in vain yet.
+  private var hasBeenInForeground = false
   /// The task held for a `background` record.
   private struct HeldTask {
     let id: UIBackgroundTaskIdentifier
@@ -300,14 +306,17 @@ final class AppLifecycleTracker {
   /// attached: when iOS runs out of time for it, or when the grace period of
   /// the record it is held for is over and no listener has attached. A task
   /// that waited in vain for the first listener while the app was in the
-  /// background means later records nobody receives hold none. In the
-  /// foreground, as after a scene-based launch, it isn't needed, and Dart may
-  /// still start listening.
+  /// background, after `foreground` or `active` was recorded, means later
+  /// records nobody receives hold none. In the foreground, as after a
+  /// scene-based launch, it isn't needed, and before either was recorded Dart
+  /// may still start listening once the user opens the app.
   private func endHeldTask(where matches: (HeldTask, Bool) -> Bool) {
     let ended: UIBackgroundTaskIdentifier? = locked {
       guard let task = heldTask, matches(task, hasHadListener) else { return nil }
       heldTask = nil
-      if task.waitsForListener && !hasHadListener && lastState == .background {
+      if task.waitsForListener && !hasHadListener && hasBeenInForeground
+        && lastState == .background
+      {
         waitedForListenerInVain = true
       }
       return task.id
@@ -334,6 +343,9 @@ final class AppLifecycleTracker {
       Self.startingStateKey: lastState == nil,
     ]
     lastState = state
+    if state == .foreground || state == .active {
+      hasBeenInForeground = true
+    }
     let listenerCount = listeners.count
     if listenerCount == 0 {
       pending.append(entry)
