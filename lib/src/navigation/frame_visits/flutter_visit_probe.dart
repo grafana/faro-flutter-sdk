@@ -249,7 +249,9 @@ class VisitProbe {
         _usableClock(_last!) &&
         _windows.first.endUs! <= lower(_last!)) {
       final item = _windows.removeFirst();
-      if (item.total > 0 && !item.invalid) {
+      if (item.total > 0 &&
+          !item.invalid &&
+          item.matches(sessionId, platform)) {
         ready.add(item.report(sessionId, platform));
       }
     }
@@ -276,6 +278,34 @@ class _Window {
   final _frozen = _Band();
   int total = 0;
   bool invalid = false;
+
+  static final _sessionFormat = RegExp(r'^[a-zA-Z0-9_.@:-]{1,128}$');
+  // Match the receiver's Unicode case folding, including long s.
+  static final _deviceOsKey = RegExp(
+    r'^device_os$',
+    caseSensitive: false,
+    unicode: true,
+  );
+
+  // Check the snapshot, not the live screen: a batch can arrive after a pop.
+  bool matches(String sessionId, String platform) {
+    final meta = capture?.meta;
+    if (meta == null) return true; // Bare probes have no SDK identity.
+    final os = platform == 'android' ? 'Android' : 'iOS';
+    final attributes = meta.session?.attributes;
+    return meta.sdk?.name == 'faro-mobile-flutter' &&
+        meta.os?.name == os &&
+        _sessionFormat.hasMatch(sessionId) &&
+        meta.session?.id == sessionId &&
+        view.trim().isNotEmpty &&
+        meta.view?.name == view &&
+        (attributes == null ||
+            attributes.entries.every(
+              (a) =>
+                  !_deviceOsKey.hasMatch(a.key) ||
+                  (a.key == 'device_os' && a.value == os),
+            ));
+  }
 
   void seal(int nowUs, DateTime end, String id) {
     endUs = nowUs;
