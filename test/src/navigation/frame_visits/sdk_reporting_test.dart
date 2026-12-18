@@ -941,6 +941,47 @@ void main() {
     }
   });
 
+  _visitTest(
+    'iPadOS requires matching capture metadata and the iOS timing source',
+    (tester) async {
+      final s = _Run();
+      final meta = Faro().meta;
+      meta.os = Os(name: 'iPadOS');
+      meta.session!.attributes!['device_os'] = 'iOS';
+      await s.open(tester);
+      s.frame(micros: 43000);
+      meta.session!.attributes!['device_os'] = 'iPadOS';
+      s.visits.cut();
+      s.frame();
+      expect(s.bodies, isEmpty);
+
+      s.frame(micros: 43000);
+      s.visits.cut();
+      s.frame();
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        expect(s.bodies, isEmpty);
+        return;
+      }
+      final pair = s.bodies.single;
+      expect(pair.meta!.os!.name, 'iPadOS');
+      expect(pair.meta!.session!.attributes!['device_os'], 'iPadOS');
+      expect(pair.events.map((e) => e.attributes!['app.jank.frame_count']), [
+        '1',
+        '0',
+      ]);
+      for (final event in pair.events) {
+        expect(
+          event.attributes!['faro.jank.timing_source'],
+          'flutter.ios.frame_timing.total_span',
+        );
+      }
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
+
   for (final key in ['Device_OS', 'device_o\u017f']) {
     _visitTest('conflicting $key invalidates only its captured interval', (
       tester,

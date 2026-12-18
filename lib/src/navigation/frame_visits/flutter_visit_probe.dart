@@ -291,10 +291,15 @@ class _Window {
   bool matches(String sessionId, String platform) {
     final meta = capture?.meta;
     if (meta == null) return true; // Bare probes have no SDK identity.
-    final os = platform == 'android' ? 'Android' : 'iOS';
+    final os = meta.os?.name;
+    final expectedPlatform = switch (os) {
+      'Android' => 'android',
+      'iOS' || 'iPadOS' => 'ios',
+      _ => null,
+    };
     final attributes = meta.session?.attributes;
     return meta.sdk?.name == 'faro-mobile-flutter' &&
-        meta.os?.name == os &&
+        expectedPlatform == platform &&
         _sessionFormat.hasMatch(sessionId) &&
         meta.session?.id == sessionId &&
         view.trim().isNotEmpty &&
