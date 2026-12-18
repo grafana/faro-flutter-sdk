@@ -11,7 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Count slow and frozen Flutter frames by screen** on Android and iOS.
   This experimental option is off by default. It requires a frame binding
-  and a navigation observer. See the [setup and limitations](doc/Reference.md#experimental-flutter-frame-counts).
+  and a navigation observer. With it enabled, removing the top named page
+  also updates the view on subsequent telemetry to the page it reveals.
+  See the [setup and limitations](doc/Reference.md#experimental-flutter-frame-counts).
 
 - **Migration guide for the removed `http_request` event.** Dashboards and
   queries built on the per-request `http_request` event, which stopped in

@@ -57,7 +57,7 @@ class FaroNavigationObserver extends RouteObserver<PageRoute<dynamic>> {
   @override
   void didChangeTop(Route<dynamic> topRoute, Route<dynamic>? previousTopRoute) {
     super.didChangeTop(topRoute, previousTopRoute);
-    if (Faro().config?.enableFlutterFrameReporting != true) return;
+    if (!FrameVisits.enabled) return;
     FrameVisits.changedTop(
       this,
       topRoute,
@@ -126,6 +126,7 @@ class FaroNavigationObserver extends RouteObserver<PageRoute<dynamic>> {
   void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
     super.didRemove(route, previousRoute);
     final views = _trackedViews();
+    if (views.isEmpty) FrameVisits.didRemove(this, route, previousRoute);
     // A removed top route reveals the route below, like a pop. Without a
     // tracker, removal keeps its existing behavior and records nothing.
     if (views.isNotEmpty && (previousRoute?.isCurrent ?? false)) {

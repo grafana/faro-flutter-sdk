@@ -348,8 +348,7 @@ class Faro {
         cpuusage: optionsConfiguration.cpuUsageVitals,
         anr: optionsConfiguration.anrTracking,
         refreshrate:
-            optionsConfiguration.refreshRateVitals &&
-            !optionsConfiguration.enableFlutterFrameReporting,
+            optionsConfiguration.refreshRateVitals && !FrameVisits.enabled,
         setSendUsageInterval: optionsConfiguration.fetchVitalsInterval,
       );
     }

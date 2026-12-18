@@ -5,6 +5,7 @@ import 'package:faro/src/faro.dart';
 import 'package:faro/src/integrations/native_integration.dart';
 import 'package:faro/src/integrations/process_vitals.dart';
 import 'package:faro/src/native_platform_interaction/faro_native_methods.dart';
+import 'package:faro/src/navigation/frame_visits/frame_visits.dart';
 import 'package:faro/src/session/session_activity_kind.dart';
 import 'package:faro/src/user_actions/telemetry_router.dart';
 import 'package:faro/src/user_actions/user_action_types.dart';
@@ -12,6 +13,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+
+class _Binding extends AutomatedTestWidgetsFlutterBinding
+    with FaroFrameBinding {}
 
 class MockFaro extends Mock implements Faro {}
 
@@ -47,7 +51,7 @@ Future<void> _sendFromNative(String method, Object? arguments) async {
 }
 
 void main() {
-  final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  final binding = _Binding();
   late MockFaro mockFaro;
   late MockNativeChannel mockNativeChannel;
   late NativeIntegration nativeIntegration;

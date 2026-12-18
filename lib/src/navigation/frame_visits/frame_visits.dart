@@ -55,6 +55,12 @@ class FrameVisits with WidgetsBindingObserver {
   }
 
   static FrameVisits? _owner;
+
+  /// Only replace the Android sampler if the app installed the binding.
+  static bool get enabled =>
+      Faro().config?.enableFlutterFrameReporting == true &&
+      WidgetsBinding.instance is FaroFrameBinding;
+
   // Detaching the second observer must not make a third one look unique.
   // Do not retain discarded tabs, including those with no subsequent pops.
   static final _observed = <WeakReference<NavigatorState>>[];
@@ -114,6 +120,27 @@ class FrameVisits with WidgetsBindingObserver {
           previous != null && identical(pending.$1.target, previous)
           ? (pending.$1, WeakReference(route))
           : null;
+    }
+  }
+
+  static void didRemove(
+    NavigatorObserver owner,
+    Route<dynamic> route,
+    Route<dynamic>? previous,
+  ) {
+    final navigator = owner.navigator;
+    if (navigator == null || previous == null || !previous.isCurrent) return;
+    final routes = routesFor(owner);
+    if (routes == null) return;
+    routes.didPop(route, previous);
+    // Plain Navigator removals don't emit view_changed. Restore the revealed
+    // page's metadata so its next frames don't inherit the removed view.
+    final name = previous.settings.name;
+    if (name != null &&
+        _owner?._ambiguous == false &&
+        _onstage(navigator) &&
+        Faro().meta.view?.name == route.settings.name) {
+      Faro().setViewMeta(name: name);
     }
   }
 

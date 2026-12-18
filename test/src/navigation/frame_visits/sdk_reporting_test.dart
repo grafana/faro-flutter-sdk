@@ -10,6 +10,7 @@ import 'package:faro/src/transport/batch_transport.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -457,6 +458,91 @@ void main() {
     expect(s.visits.guard, isNull);
     expect(s.bodies, isEmpty);
   });
+  _visitTest('a tracked router updates views without claiming frames', (
+    tester,
+  ) async {
+    final router = GoRouter(
+      observers: [FaroNavigationObserver()],
+      routes: [
+        for (final path in ['/', '/details'])
+          GoRoute(path: path, name: path, builder: (_, _) => const SizedBox()),
+      ],
+    );
+    addTearDown(router.dispose);
+    final tracker = FaroRouterTracker(
+      routeChanges: router.routerDelegate,
+      viewNameExtractor: () =>
+          router.routerDelegate.currentConfiguration.isEmpty
+          ? null
+          : router.state.fullPath,
+    );
+    addTearDown(tracker.dispose);
+    await tester.pumpWidget(
+      WidgetsApp.router(color: const Color(0xff000000), routerConfig: router),
+    );
+    await tester.pumpAndSettle();
+    expect(FrameVisits.active, isNull);
+    router.go('/details');
+    await tester.pumpAndSettle();
+    expect(Faro().meta.view?.name, '/details');
+    expect(FrameVisits.active, isNull);
+  });
+
+  _visitTest('removing the top page resumes on the revealed page', (
+    tester,
+  ) async {
+    final s = _Run();
+    await s.open(tester);
+    final page = s.nav.page('Checkout');
+    unawaited(s.nav.nav.push(page));
+    await tester.pumpAndSettle();
+    s.frame();
+    s.nav.nav.removeRoute(page);
+    await tester.pumpAndSettle();
+    expect(FrameVisits.active, same(s.visits));
+    expect(Faro().meta.view?.name, 'Details');
+    expect(s.visits.routes.waiting, isTrue);
+    s.frame();
+    s.healthy('Details');
+  });
+
+  _visitTest('removing a dialog waits for fresh frames on the page', (
+    tester,
+  ) async {
+    final s = _Run();
+    await s.open(tester);
+    final dialog = _dialog(name: 'Confirm');
+    unawaited(s.nav.nav.push(dialog));
+    await tester.pumpAndSettle();
+    expect(s.visits.guard, isNull);
+    s.nav.nav.removeRoute(dialog);
+    await tester.pumpAndSettle();
+    expect(FrameVisits.active, same(s.visits));
+    expect(Faro().meta.view?.name, 'Details');
+    expect(s.visits.routes.waiting, isTrue);
+    s.frame();
+    s.healthy('Details');
+  });
+
+  _visitTest('removing a background page keeps the current visit', (
+    tester,
+  ) async {
+    final s = _Run();
+    await s.open(tester);
+    final page = s.nav.page('Checkout');
+    unawaited(s.nav.nav.push(page));
+    await tester.pumpAndSettle();
+    unawaited(s.nav.nav.push(s.nav.page('Receipt')));
+    await tester.pumpAndSettle();
+    s.frame();
+    final guard = s.visits.guard;
+    s.nav.nav.removeRoute(page);
+    await tester.pumpAndSettle();
+    expect(s.visits.guard, same(guard));
+    expect(s.visits.routes.waiting, isFalse);
+    s.healthy('Receipt');
+  });
+
   _visitTest('late slow timing retains sealed view after animated pop', (
     tester,
   ) async {

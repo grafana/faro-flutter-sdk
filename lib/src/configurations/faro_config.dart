@@ -96,7 +96,8 @@ class FaroConfig {
   /// Requires FaroFrameBinding at startup and one FaroNavigationObserver on
   /// a named, opaque Navigator. No binding means no frame events.
   /// Measures Flutter rendering only, not native views or time on screen.
-  /// Uncertain periods are omitted. Replaces [refreshRateVitals] when on.
+  /// Uncertain periods are omitted. Replaces [refreshRateVitals] only when
+  /// the binding is installed.
   final bool enableFlutterFrameReporting;
 
   /// Whether to monitor widget rebuilds for user action lifecycle tracking.
