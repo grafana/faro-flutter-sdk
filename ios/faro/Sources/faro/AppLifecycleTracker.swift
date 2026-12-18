@@ -5,20 +5,37 @@ import UIKit
 /// Follows the app-level `UIApplication` lifecycle for the OpenTelemetry
 /// `device.app.lifecycle` event with `ios.app.state`.
 ///
-/// It records the state the app is in when the tracker starts, then each
-/// notification whose state differs from the last one recorded in this
-/// process, with the time it was observed. Scene notifications describe one
-/// window and are not used. Nothing is recorded in an app extension.
+/// It records the state the app is in when the tracker starts, `active` or
+/// `background`, then each notification whose state differs from the last one
+/// recorded in this process, with the time it was observed. `inactive` gives
+/// no starting state, and the first change is the first record. So at a
+/// foreground launch an app without scenes, which is `inactive`, records
+/// `active` first, and a scene-based app records `background`, then
+/// `foreground` and `active`.
+/// Scene notifications describe one window and are not used. Nothing is
+/// recorded in an app extension.
 ///
 /// Each record is delivered once per process. Dart starts listening after
 /// launch, so a record made while nobody listens waits for the next listener.
 /// A later listener, such as a new engine, does not get the records already
 /// delivered.
 ///
-/// A `background` delivered to listeners holds a background task, so iOS
-/// doesn't suspend the app before Dart has sent its batches. The task ends
-/// when every listener it went to has reported them sent, when a later
-/// `background` takes its place, or when iOS runs out of time.
+/// A `background` holds a background task, so iOS doesn't suspend the app
+/// before Dart has sent its batches. The task is begun as soon as the state is
+/// recorded, in the notification or, for the starting state, when the tracker
+/// starts, because a task begun later may be too late. It ends when every
+/// listener the record went to has reported the batches sent, when a later
+/// `background` is given a task in its place, or when iOS runs out of time. If
+/// iOS gives a later `background` no task, the one held covers it instead.
+///
+/// A `background` recorded before the first listener attaches, such as the
+/// starting state of a launch into the background, holds a task too, for the
+/// listener that will get it. That task ends after `firstListenerGrace` if no
+/// listener has attached by then. If it ends that way, or runs out, in the
+/// background before any listener has attached, later records that nobody
+/// receives hold none, so an app where Dart never listens doesn't keep running
+/// each time it goes to the background. A grace period that ends in the
+/// foreground, as after a scene-based launch, only ends the task.
 final class AppLifecycleTracker {
   /// An `ios.app.state` value.
   enum State: String, CaseIterable {
@@ -31,11 +48,19 @@ final class AppLifecycleTracker {
 
   static let stateKey = "state"
   static let timestampKey = "timestampMillis"
-  /// True on the first record of the process, the starting state.
+  /// True on the first record of the process: the starting state, or the
+  /// first change when there was none.
   static let startingStateKey = "isStartingState"
 
   /// Bounds the records kept for a listener that has not attached yet.
   static let maxRecords = 64
+
+  /// How long a task held for a record nobody has received waits for the
+  /// first listener. A background cold start usually has Dart listening within
+  /// a few seconds; if nothing listens by then, Dart likely never will, as in
+  /// a push handler's engine that doesn't start Faro, and the app shouldn't
+  /// keep running for the rest of the ~30 s iOS allows.
+  static let firstListenerGrace: TimeInterval = 10
 
   /// The process tracker, started by `FaroPlugin.register(with:)`.
   static let shared = AppLifecycleTracker()
@@ -67,6 +92,7 @@ final class AppLifecycleTracker {
   private let readState: () -> State?
   private let now: () -> Date
   private let backgroundTasks: BackgroundTasks
+  private let scheduleAfter: (TimeInterval, @escaping () -> Void) -> Void
   private let lock = NSLock()
   private var observers: [NSObjectProtocol] = []
   private var pending: [Record] = []
@@ -74,12 +100,32 @@ final class AppLifecycleTracker {
   private var lastState: State?
   private var lastTimestampMillis: Int64?
   private var isStarted = false
+  /// Whether a listener has attached in this process.
+  private var hasHadListener = false
+  /// Whether a task held for a record nobody had received ended in the
+  /// background, by running out or after `firstListenerGrace`, before any
+  /// listener attached.
+  private var waitedForListenerInVain = false
   /// The task held for a `background` record.
   private struct HeldTask {
     let id: UIBackgroundTaskIdentifier
     let timestampMillis: Int64
-    /// The listeners the record went to that haven't reported yet.
+    /// The listeners the record went to, or will go to, that haven't
+    /// reported yet.
     var reportsLeft: Int
+    /// True when the record was waiting for a listener.
+    let waitsForListener: Bool
+  }
+
+  /// A record just made, with whom it goes to.
+  private struct Recorded {
+    let state: State
+    let entry: Record
+    let timestampMillis: Int64
+    /// The listeners it goes to now. Zero when it waits for the next one.
+    let listenerCount: Int
+    /// The reports a background task waits for, or zero to hold none.
+    let reports: Int
   }
 
   private var heldTask: HeldTask?
@@ -89,13 +135,17 @@ final class AppLifecycleTracker {
     isAppExtension: @escaping () -> Bool = { Bundle.main.bundleURL.pathExtension == "appex" },
     readState: @escaping () -> State? = { AppLifecycleTracker.readApplicationState() },
     now: @escaping () -> Date = Date.init,
-    backgroundTasks: BackgroundTasks = .application
+    backgroundTasks: BackgroundTasks = .application,
+    scheduleAfter: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, work in
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
   ) {
     self.notificationCenter = notificationCenter
     self.isAppExtension = isAppExtension
     self.readState = readState
     self.now = now
     self.backgroundTasks = backgroundTasks
+    self.scheduleAfter = scheduleAfter
   }
 
   /// The five notifications OpenTelemetry associates with `ios.app.state`.
@@ -151,6 +201,7 @@ final class AppLifecycleTracker {
     locked {
       let id = UUID()
       listeners[id] = listener
+      hasHadListener = true
       defer { pending = [] }
       return (id, pending)
     }
@@ -162,27 +213,34 @@ final class AppLifecycleTracker {
 
   /// Records the starting state, unless a state was already recorded.
   func recordStartingState(_ state: State) {
-    let entry: Record? = locked {
+    let recorded: Recorded? = locked {
       guard lastState == nil else { return nil }
       return append(state)
     }
-    if let entry { notify(entry) }
+    if let recorded { deliver(recorded) }
   }
 
   /// Records `state` unless it repeats the last state recorded in this process.
   func record(_ state: State) {
-    let delivery: (entry: Record, listenerCount: Int)? = locked {
-      guard state != lastState, let entry = append(state) else { return nil }
-      return (entry, listeners.count)
+    let recorded: Recorded? = locked {
+      guard state != lastState else { return nil }
+      return append(state)
     }
-    guard let delivery else { return }
-    // Begun before the listeners get the record, so a report can't arrive
-    // first.
-    if state == .background,
-       let timestamp = delivery.entry[Self.timestampKey] as? Int64 {
-      holdBackgroundTask(for: timestamp, reports: delivery.listenerCount)
+    if let recorded { deliver(recorded) }
+  }
+
+  /// Holds a task for a `background`, then sends the record to the listeners
+  /// it goes to now. The task is begun first, so a report can't arrive before
+  /// it.
+  private func deliver(_ recorded: Recorded) {
+    if recorded.state == .background, recorded.reports > 0 {
+      holdBackgroundTask(
+        for: recorded.timestampMillis,
+        reports: recorded.reports,
+        waitsForListener: recorded.listenerCount == 0
+      )
     }
-    notify(delivery.entry)
+    if recorded.listenerCount > 0 { notify(recorded.entry) }
   }
 
   /// Counts one listener's report that its batches up to the `background`
@@ -204,24 +262,54 @@ final class AppLifecycleTracker {
   }
 
   /// Holds a task for the `background` record at `timestampMillis` until
-  /// `reports` listeners have reported, in place of any task still held for
-  /// an earlier one.
-  private func holdBackgroundTask(for timestampMillis: Int64, reports: Int) {
-    endHeldTask { _ in true }
+  /// `reports` listeners have reported. A task still held for an earlier
+  /// record ends only once this one is granted. If iOS gives no new task, the
+  /// held one waits for this record's reports instead: this record's flush
+  /// waits for every batch sent before it, so it covers both.
+  private func holdBackgroundTask(
+    for timestampMillis: Int64,
+    reports: Int,
+    waitsForListener: Bool
+  ) {
     var id = UIBackgroundTaskIdentifier.invalid
     id = backgroundTasks.begin { [weak self] in
-      self?.endHeldTask { $0.id == id }
+      self?.endHeldTask { task, _ in task.id == id }
     }
-    guard id != .invalid else { return }
-    locked {
-      heldTask = HeldTask(id: id, timestampMillis: timestampMillis, reportsLeft: reports)
+    let (isHeld, replaced): (Bool, UIBackgroundTaskIdentifier?) = locked {
+      let previous = heldTask?.id
+      guard let taskId = id != .invalid ? id : previous else { return (false, nil) }
+      heldTask = HeldTask(
+        id: taskId,
+        timestampMillis: timestampMillis,
+        reportsLeft: reports,
+        waitsForListener: waitsForListener
+      )
+      return (true, previous == taskId ? nil : previous)
+    }
+    if let replaced { backgroundTasks.end(replaced) }
+    if isHeld, waitsForListener {
+      scheduleAfter(Self.firstListenerGrace) { [weak self] in
+        self?.endHeldTask { task, listenerAttached in
+          task.timestampMillis == timestampMillis && !listenerAttached
+        }
+      }
     }
   }
 
-  private func endHeldTask(where matches: (HeldTask) -> Bool) {
+  /// Ends the held task if `matches` it, given whether a listener has
+  /// attached: when iOS runs out of time for it, or when the grace period of
+  /// the record it is held for is over and no listener has attached. A task
+  /// that waited in vain for the first listener while the app was in the
+  /// background means later records nobody receives hold none. In the
+  /// foreground, as after a scene-based launch, it isn't needed, and Dart may
+  /// still start listening.
+  private func endHeldTask(where matches: (HeldTask, Bool) -> Bool) {
     let ended: UIBackgroundTaskIdentifier? = locked {
-      guard let task = heldTask, matches(task) else { return nil }
+      guard let task = heldTask, matches(task, hasHadListener) else { return nil }
       heldTask = nil
+      if task.waitsForListener && !hasHadListener && lastState == .background {
+        waitedForListenerInVain = true
+      }
       return task.id
     }
     if let ended { backgroundTasks.end(ended) }
@@ -234,23 +322,33 @@ final class AppLifecycleTracker {
     return body()
   }
 
-  /// Call with `lock` held. Returns the record to send now, or nil when it
-  /// waits for a listener.
-  private func append(_ state: State) -> Record? {
+  /// Call with `lock` held. Records `state` and keeps it for the next
+  /// listener when nobody listens. A record that waits goes to exactly one
+  /// listener, so its task waits for one report, and only while a listener
+  /// can still be expected.
+  private func append(_ state: State) -> Recorded {
+    let timestampMillis = nextTimestampMillis()
     let entry: Record = [
       Self.stateKey: state.rawValue,
-      Self.timestampKey: nextTimestampMillis(),
+      Self.timestampKey: timestampMillis,
       Self.startingStateKey: lastState == nil,
     ]
     lastState = state
-    guard !listeners.isEmpty else {
+    let listenerCount = listeners.count
+    if listenerCount == 0 {
       pending.append(entry)
       if pending.count > Self.maxRecords {
         pending.removeFirst(pending.count - Self.maxRecords)
       }
-      return nil
     }
-    return entry
+    let expectsListener = !hasHadListener && !waitedForListenerInVain
+    return Recorded(
+      state: state,
+      entry: entry,
+      timestampMillis: timestampMillis,
+      listenerCount: listenerCount,
+      reports: listenerCount > 0 ? listenerCount : (expectsListener ? 1 : 0)
+    )
   }
 
   /// Now in milliseconds, or 1 ms after the previous record if that is later,
@@ -277,10 +375,20 @@ final class AppLifecycleTracker {
     guard let application = sharedApplication() else {
       return nil
     }
-    switch application.applicationState {
+    return startingState(for: application.applicationState)
+  }
+
+  /// The starting state for `applicationState`: `active` or `background`.
+  /// `inactive` is the `willResignActive` value, but an app without scenes is
+  /// also `inactive` during a foreground launch, before anything has resigned
+  /// active.
+  /// So `inactive` gives no starting state, and the next change is the first
+  /// record.
+  static func startingState(for applicationState: UIApplication.State) -> State? {
+    switch applicationState {
     case .active: return .active
-    case .inactive: return .inactive
     case .background: return .background
+    case .inactive: return nil
     @unknown default: return nil
     }
   }

@@ -34,6 +34,32 @@ final class FakeBackgroundTasks {
   }
 }
 
+/// Keeps the work the tracker schedules, to run when a test says the time
+/// has passed.
+final class FakeScheduler {
+  private(set) var delays: [TimeInterval] = []
+  private var work: [() -> Void] = []
+
+  var scheduleAfter: (TimeInterval, @escaping () -> Void) -> Void {
+    { delay, work in
+      self.delays.append(delay)
+      self.work.append(work)
+    }
+  }
+
+  /// Runs the work scheduled `index`th, as if its delay had passed.
+  func run(_ index: Int) {
+    work[index]()
+  }
+
+  /// Runs everything scheduled so far, as if its delay had passed.
+  func runAll() {
+    let due = work
+    work = []
+    due.forEach { $0() }
+  }
+}
+
 // UIKit posts the lifecycle notifications on the main thread, so the tests do
 // too.
 @MainActor
@@ -48,7 +74,8 @@ struct AppLifecycleTrackerTests {
     center: NotificationCenter,
     state: AppLifecycleTracker.State? = .background,
     isAppExtension: Bool = false,
-    backgroundTasks: FakeBackgroundTasks = FakeBackgroundTasks()
+    backgroundTasks: FakeBackgroundTasks = FakeBackgroundTasks(),
+    scheduler: FakeScheduler = FakeScheduler()
   ) -> AppLifecycleTracker {
     AppLifecycleTracker(
       notificationCenter: center,
@@ -57,7 +84,8 @@ struct AppLifecycleTrackerTests {
       // Not isolated to the main actor: a change posted from another thread
       // reads the time there.
       now: { @Sendable in Date(timeIntervalSince1970: 1_000) },
-      backgroundTasks: backgroundTasks.tasks
+      backgroundTasks: backgroundTasks.tasks,
+      scheduleAfter: scheduler.scheduleAfter
     )
   }
 
@@ -101,11 +129,11 @@ struct AppLifecycleTrackerTests {
   @Test("each record is delivered once per process")
   func deliveredOnce() {
     let center = NotificationCenter()
-    let tracker = makeTracker(center: center, state: .inactive)
+    let tracker = makeTracker(center: center, state: .background)
     tracker.start()
     center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
     let (first, records) = tracker.addListener { _ in }
-    #expect(states(records) == ["inactive", "active"])
+    #expect(states(records) == ["background", "active"])
 
     // A new engine listens again: it gets only what it missed.
     tracker.removeListener(first)
@@ -141,10 +169,31 @@ struct AppLifecycleTrackerTests {
     #expect(nothingYet.isEmpty)
     tracker.removeListener(early)
 
-    state = .inactive
+    state = .active
     center.post(name: UIApplication.didFinishLaunchingNotification, object: nil)
     center.post(name: UIApplication.didFinishLaunchingNotification, object: nil)
-    #expect(states(tracker.addListener { _ in }.1) == ["inactive"])
+    #expect(states(tracker.addListener { _ in }.1) == ["active"])
+  }
+
+  @Test("the starting state is active or background, never inactive")
+  func startingStateFromApplicationState() {
+    #expect(AppLifecycleTracker.startingState(for: .active) == .active)
+    #expect(AppLifecycleTracker.startingState(for: .background) == .background)
+    // `inactive` is the willResignActive value. At launch nothing resigned, so
+    // there is no starting state and the first change comes first.
+    #expect(AppLifecycleTracker.startingState(for: .inactive) == nil)
+  }
+
+  @Test("with no starting state, the first change is the first record")
+  func noStartingState() {
+    let center = NotificationCenter()
+    let tracker = makeTracker(center: center, state: nil)
+    tracker.start()
+    center.post(name: UIApplication.didFinishLaunchingNotification, object: nil)
+    center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    let replay = tracker.addListener { _ in }.1
+    #expect(states(replay) == ["active"])
+    #expect(replay.first?[AppLifecycleTracker.startingStateKey] as? Bool == true)
   }
 
   @Test("records nothing in an app extension")
@@ -159,7 +208,7 @@ struct AppLifecycleTrackerTests {
   @Test("a listener gets the changes after its replay")
   func listenerGetsLiveChanges() {
     let center = NotificationCenter()
-    let tracker = makeTracker(center: center, state: .inactive)
+    let tracker = makeTracker(center: center, state: .background)
     tracker.start()
     var live: [AppLifecycleTracker.Record] = []
     let (id, replay) = tracker.addListener { live.append($0) }
@@ -167,7 +216,7 @@ struct AppLifecycleTrackerTests {
     tracker.removeListener(id)
     center.post(name: UIApplication.willResignActiveNotification, object: nil)
 
-    #expect(states(replay) == ["inactive"])
+    #expect(states(replay) == ["background"])
     #expect(states(live) == ["active"])
   }
 
@@ -189,7 +238,7 @@ struct AppLifecycleTrackerTests {
   @Test("a change queued for a cancelled listener isn't sent")
   func queuedChangeForACancelledListener() async throws {
     let center = NotificationCenter()
-    let tracker = makeTracker(center: center, state: .inactive)
+    let tracker = makeTracker(center: center, state: .background)
     tracker.start()
     let handler = AppLifecycleStreamHandler(tracker: tracker)
     var first: [AppLifecycleTracker.Record] = []
@@ -203,7 +252,7 @@ struct AppLifecycleTrackerTests {
     _ = handler.onListen(withArguments: nil) { second.append($0 as! AppLifecycleTracker.Record) }
     await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
 
-    #expect(states(first) == ["inactive"])
+    #expect(states(first) == ["background"])
     #expect(second.isEmpty)
     _ = handler.onCancel(withArguments: nil)
   }
@@ -236,7 +285,7 @@ struct AppLifecycleTrackerTests {
   func expirationEndsTheTask() throws {
     let center = NotificationCenter()
     let tasks = FakeBackgroundTasks()
-    let tracker = makeTracker(center: center, state: .inactive, backgroundTasks: tasks)
+    let tracker = makeTracker(center: center, state: .active, backgroundTasks: tasks)
     tracker.start()
     var live: [AppLifecycleTracker.Record] = []
     _ = tracker.addListener { live.append($0) }
@@ -252,7 +301,7 @@ struct AppLifecycleTrackerTests {
   func secondBackgroundEndsTheFirstTask() throws {
     let center = NotificationCenter()
     let tasks = FakeBackgroundTasks()
-    let tracker = makeTracker(center: center, state: .inactive, backgroundTasks: tasks)
+    let tracker = makeTracker(center: center, state: .active, backgroundTasks: tasks)
     tracker.start()
     var live: [AppLifecycleTracker.Record] = []
     _ = tracker.addListener { live.append($0) }
@@ -274,22 +323,237 @@ struct AppLifecycleTrackerTests {
     #expect(tasks.ended == tasks.ids)
   }
 
-  @Test("no task while nobody listens")
-  func noTaskWithoutAListener() {
+  @Test("when iOS gives no new task, the held one covers the newer background")
+  func refusedTaskCoversTheNewerBackground() throws {
     let center = NotificationCenter()
     let tasks = FakeBackgroundTasks()
-    let tracker = makeTracker(center: center, state: .inactive, backgroundTasks: tasks)
+    let tracker = makeTracker(center: center, state: .active, backgroundTasks: tasks)
+    tracker.start()
+    var live: [AppLifecycleTracker.Record] = []
+    _ = tracker.addListener { live.append($0) }
+
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    let first = try #require(timestamp(live.last))
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    tasks.grantsTasks = false
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    let second = try #require(timestamp(live.last))
+    #expect(tasks.ids.count == 1)
+    #expect(tasks.ended.isEmpty)
+
+    // The newer flush waits for every earlier batch, so its report is the one
+    // that ends the task.
+    tracker.backgroundFlushFinished(timestampMillis: first)
+    #expect(tasks.ended.isEmpty)
+    tracker.backgroundFlushFinished(timestampMillis: second)
+    #expect(tasks.ended == tasks.ids)
+  }
+
+  @Test("leaving during startup, with no starting state, holds a task until its replay is sent")
+  func leavingDuringStartupHoldsATask() throws {
+    let center = NotificationCenter()
+    let tasks = FakeBackgroundTasks()
+    let tracker = makeTracker(center: center, state: nil, backgroundTasks: tasks)
     tracker.start()
     center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 1)
+
+    let replay = tracker.addListener { _ in }.1
+    #expect(states(replay) == ["background"])
+    #expect(replay.first?[AppLifecycleTracker.startingStateKey] as? Bool == true)
+    tracker.backgroundFlushFinished(timestampMillis: try #require(timestamp(replay.first)))
+    #expect(tasks.ended == tasks.ids)
+  }
+
+  @Test("with two backgrounds before the first listener, the newer task waits for its own report")
+  func twoBackgroundsBeforeAListener() throws {
+    let center = NotificationCenter()
+    let tasks = FakeBackgroundTasks()
+    let tracker = makeTracker(center: center, state: .active, backgroundTasks: tasks)
+    tracker.start()
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 2)
+    #expect(tasks.ended == [tasks.ids[0]])
+
+    let replay = tracker.addListener { _ in }.1
+    #expect(states(replay) == ["active", "background", "foreground", "background"])
+    tracker.backgroundFlushFinished(timestampMillis: try #require(timestamp(replay[1])))
+    #expect(tasks.ended == [tasks.ids[0]])
+    tracker.backgroundFlushFinished(timestampMillis: try #require(timestamp(replay[3])))
+    #expect(tasks.ended == tasks.ids)
+  }
+
+  @Test("a task waiting for a first listener ends after the grace period")
+  func firstListenerGraceEndsTheTask() {
+    let center = NotificationCenter()
+    let tasks = FakeBackgroundTasks()
+    let scheduler = FakeScheduler()
+    let tracker = makeTracker(
+      center: center, state: .background, backgroundTasks: tasks, scheduler: scheduler
+    )
+    tracker.start()
+    #expect(tasks.ids.count == 1)
+    #expect(scheduler.delays == [AppLifecycleTracker.firstListenerGrace])
+
+    scheduler.runAll()
+    #expect(tasks.ended == tasks.ids)
+    // Dart isn't coming, so the next background nobody receives holds none.
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 1)
+  }
+
+  @Test("a listener that attaches within the grace period keeps the task until it reports")
+  func listenerWithinTheGracePeriod() throws {
+    let center = NotificationCenter()
+    let tasks = FakeBackgroundTasks()
+    let scheduler = FakeScheduler()
+    let tracker = makeTracker(
+      center: center, state: .background, backgroundTasks: tasks, scheduler: scheduler
+    )
+    tracker.start()
+    let replay = tracker.addListener { _ in }.1
+
+    scheduler.runAll()
+    #expect(tasks.ended.isEmpty)
+    tracker.backgroundFlushFinished(timestampMillis: try #require(timestamp(replay.first)))
+    #expect(tasks.ended == tasks.ids)
+  }
+
+  @Test("a grace period that ends in the foreground doesn't stop later tasks")
+  func gracePeriodEndingInTheForeground() {
+    let center = NotificationCenter()
+    let tasks = FakeBackgroundTasks()
+    let scheduler = FakeScheduler()
+    // A scene-based app starts in the background, even when launched to the
+    // foreground.
+    let tracker = makeTracker(
+      center: center, state: .background, backgroundTasks: tasks, scheduler: scheduler
+    )
+    tracker.start()
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+
+    // Faro starts late: the task isn't needed in the foreground, but Dart is
+    // still expected.
+    scheduler.runAll()
+    #expect(tasks.ended == tasks.ids)
+    center.post(name: UIApplication.willResignActiveNotification, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 2)
+  }
+
+  @Test("after a refused task, the newer background gets its own grace period")
+  func refusedTaskKeepsTheNewerGracePeriod() {
+    let center = NotificationCenter()
+    let tasks = FakeBackgroundTasks()
+    let scheduler = FakeScheduler()
+    let tracker = makeTracker(
+      center: center, state: .active, backgroundTasks: tasks, scheduler: scheduler
+    )
+    tracker.start()
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    tasks.grantsTasks = false
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 1)
+    #expect(scheduler.delays.count == 2)
+
+    scheduler.run(0)
+    #expect(tasks.ended.isEmpty)
+    scheduler.run(1)
+    #expect(tasks.ended == tasks.ids)
+  }
+
+  @Test("a task that runs out after a listener attached doesn't stop later tasks")
+  func expiryAfterAListenerAttached() {
+    let center = NotificationCenter()
+    let tasks = FakeBackgroundTasks()
+    let tracker = makeTracker(center: center, state: .active, backgroundTasks: tasks)
+    tracker.start()
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    _ = tracker.addListener { _ in }
+    tasks.expire(0)
+    #expect(tasks.ended == tasks.ids)
+
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 2)
+  }
+
+  @Test("a background recorded before Dart listens holds a task until its replay is sent")
+  func backgroundBeforeAListenerHoldsATask() throws {
+    let center = NotificationCenter()
+    let tasks = FakeBackgroundTasks()
+    let tracker = makeTracker(center: center, state: .active, backgroundTasks: tasks)
+    tracker.start()
+    center.post(name: UIApplication.willResignActiveNotification, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 1)
+
+    let replay = tracker.addListener { _ in }.1
+    #expect(states(replay) == ["active", "inactive", "background"])
+    #expect(tasks.ended.isEmpty)
+    tracker.backgroundFlushFinished(timestampMillis: try #require(timestamp(replay.last)))
+    #expect(tasks.ended == tasks.ids)
+  }
+
+  @Test("a launch into the background holds a task for the starting state")
+  func startingBackgroundHoldsATask() throws {
+    let center = NotificationCenter()
+    let tasks = FakeBackgroundTasks()
+    let tracker = makeTracker(center: center, state: .background, backgroundTasks: tasks)
+    tracker.start()
+    #expect(tasks.ids.count == 1)
+
+    let replay = tracker.addListener { _ in }.1
+    #expect(states(replay) == ["background"])
+    tracker.backgroundFlushFinished(timestampMillis: try #require(timestamp(replay.first)))
+    #expect(tasks.ended == tasks.ids)
+  }
+
+  @Test("after a task for an undelivered background runs out, the next one holds none")
+  func noListenerAfterATaskRanOut() {
+    let center = NotificationCenter()
+    let tasks = FakeBackgroundTasks()
+    let tracker = makeTracker(center: center, state: .active, backgroundTasks: tasks)
+    tracker.start()
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    tasks.expire(0)
+    #expect(tasks.ended == tasks.ids)
+
+    // Nothing is listening, so the app doesn't keep running each time.
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 1)
+
+    // A listener that attaches later gets tasks for live changes again.
+    _ = tracker.addListener { _ in }
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    #expect(tasks.ids.count == 2)
+  }
+
+  @Test("no task while nobody listens after the last listener left")
+  func noTaskAfterTheListenersLeft() {
+    let center = NotificationCenter()
+    let tasks = FakeBackgroundTasks()
+    let tracker = makeTracker(center: center, state: .active, backgroundTasks: tasks)
+    tracker.start()
+    let (id, _) = tracker.addListener { _ in }
+    tracker.removeListener(id)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
     #expect(tasks.ids.isEmpty)
-    #expect(states(tracker.addListener { _ in }.1) == ["inactive", "background"])
+    #expect(states(tracker.addListener { _ in }.1) == ["background"])
   }
 
   @Test("with two listeners, the task ends once both have reported")
   func taskWaitsForEveryListener() throws {
     let center = NotificationCenter()
     let tasks = FakeBackgroundTasks()
-    let tracker = makeTracker(center: center, state: .inactive, backgroundTasks: tasks)
+    let tracker = makeTracker(center: center, state: .active, backgroundTasks: tasks)
     tracker.start()
     var live: [AppLifecycleTracker.Record] = []
     _ = tracker.addListener { live.append($0) }
@@ -307,7 +571,7 @@ struct AppLifecycleTrackerTests {
   func pluginReportsTheFlush() throws {
     let center = NotificationCenter()
     let tasks = FakeBackgroundTasks()
-    let tracker = makeTracker(center: center, state: .inactive, backgroundTasks: tasks)
+    let tracker = makeTracker(center: center, state: .active, backgroundTasks: tasks)
     tracker.start()
     var live: [AppLifecycleTracker.Record] = []
     _ = tracker.addListener { live.append($0) }
@@ -332,7 +596,7 @@ struct AppLifecycleTrackerTests {
     let center = NotificationCenter()
     let tasks = FakeBackgroundTasks()
     tasks.grantsTasks = false
-    let tracker = makeTracker(center: center, state: .inactive, backgroundTasks: tasks)
+    let tracker = makeTracker(center: center, state: .active, backgroundTasks: tasks)
     tracker.start()
     var live: [AppLifecycleTracker.Record] = []
     _ = tracker.addListener { live.append($0) }
@@ -345,10 +609,10 @@ struct AppLifecycleTrackerTests {
   @Test("starting twice observes once")
   func startIsIdempotent() {
     let center = NotificationCenter()
-    let tracker = makeTracker(center: center, state: .inactive)
+    let tracker = makeTracker(center: center, state: .background)
     tracker.start()
     tracker.start()
     center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
-    #expect(states(tracker.addListener { _ in }.1) == ["inactive", "active"])
+    #expect(states(tracker.addListener { _ in }.1) == ["background", "active"])
   }
 }

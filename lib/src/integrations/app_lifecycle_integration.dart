@@ -30,9 +30,11 @@ enum AppLifecyclePlatform {
 /// the plugin observes in native code.
 ///
 /// The native side sends the state the app was in when it started observing,
-/// then each change, each with the time it observed it. It delivers each state
-/// once per process, so an engine that starts later in the same process, or a
-/// hot restart, only gets the changes after it started listening.
+/// when it can tell it, then each change, each with the time it observed it.
+/// Without a starting state, as for an `inactive` start on iOS, the first
+/// change is the first event. It delivers each state once per process, so an
+/// engine that starts later in the same process, or a hot restart, only gets
+/// the changes after it started listening.
 ///
 /// On iOS the states follow the five `UIApplication` notifications. On Android
 /// they follow process visibility: `created`, `foreground` and `background`.
