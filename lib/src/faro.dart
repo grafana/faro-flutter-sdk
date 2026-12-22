@@ -50,6 +50,7 @@ import 'package:faro/src/user_actions/user_action_ui_activity_monitor.dart';
 import 'package:faro/src/user_actions/user_actions_service.dart';
 import 'package:faro/src/util/constants.dart';
 import 'package:faro/src/util/timestamp_extension.dart';
+import 'package:flutter/foundation.dart' show internal;
 import 'package:flutter/widgets.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
@@ -77,29 +78,58 @@ class Faro {
     _instance = Faro._();
   }
 
-  bool get enableDataCollection => _dataCollectionPolicy?.isEnabled ?? true;
+  /// Whether telemetry is collected.
+  ///
+  /// Before [init] this returns the value the app set, or `true` if it set
+  /// none. The persisted setting is only known once [init] has loaded it.
+  bool get enableDataCollection =>
+      _dataCollectionPolicy?.isEnabled ?? _dataCollectionBeforeInit ?? true;
 
   /// Set data collection enabled/disabled.
   /// This setting will be automatically persisted across app restarts.
+  ///
+  /// Can be set before [init] or [runApp]. The value then replaces the
+  /// persisted setting before Faro collects anything.
+  ///
+  /// Disabling discards telemetry that has not been sent yet. Enabling after
+  /// [init] starts a new session that does not link the previous one.
   set enableDataCollection(bool enable) {
-    final changed = enable != enableDataCollection;
+    final policy = _dataCollectionPolicy;
+    if (policy == null) {
+      _dataCollectionBeforeInit = enable;
+      return;
+    }
+    final changed = enable != policy.isEnabled;
     if (enable) {
-      _dataCollectionPolicy?.enable();
-      if (changed) FrameVisits.restart();
+      if (changed) {
+        // Ends while collection is still off, so its telemetry is dropped.
+        _userActionsService.endActiveUserAction();
+        _collectionEnabledAt = DateTime.now();
+      }
+      policy.enable();
+      if (changed) {
+        FrameVisits.restart();
+        pod.resolve(sessionManagerProvider).startUnlinkedSession();
+      }
       unawaited(_replayOutbox());
     } else {
-      _dataCollectionPolicy?.disable();
+      _collectionWasOff = true;
+      policy.disable();
       FrameVisits.suspend();
-      final outbox = _outbox;
-      if (outbox != null) {
-        unawaited(outbox.discardCachedData());
-      } else if (_dataCollectionPolicy != null) {
-        // Init has loaded the policy but not created the outbox yet. It must
-        // still discard what was saved before this opt-out.
-        _optedOutBeforeOutbox = true;
+      if (changed) {
+        _userActionsService.endActiveUserAction();
+        _batchTransport?.resetPayload();
       }
+      // Without an outbox yet, init discards the saved data when it makes one.
+      final outbox = _outbox;
+      if (outbox != null) unawaited(outbox.discardCachedData());
     }
   }
+
+  /// When collection was last turned on after [init] loaded the setting. Null
+  /// if it never was.
+  @internal
+  DateTime? get collectionEnabledAt => _collectionEnabledAt;
 
   FaroConfig? config;
   List<BaseTransport> _transports = [];
@@ -109,8 +139,14 @@ class Faro {
   /// backlog from an earlier launch is being drained. Null on web.
   CollectorOutbox? _outbox;
 
-  /// Whether collection was turned off during init, before the outbox existed.
-  bool _optedOutBeforeOutbox = false;
+  /// The value the app set before [init] loaded the persisted setting.
+  bool? _dataCollectionBeforeInit;
+
+  /// Whether collection was off at launch or turned off since. Startup-only
+  /// telemetry, such as a recovered crash or the cold start, then predates
+  /// consent and stays unsent even if collection is on again.
+  bool _collectionWasOff = false;
+  DateTime? _collectionEnabledAt;
   List<BaseTransport> get transports => _transports;
   DataCollectionPolicy? _dataCollectionPolicy;
   UserManager? _userManager;
@@ -226,10 +262,15 @@ class Faro {
     pod
         .resolve(httpUrlRedactionPolicyProvider)
         .configure(optionsConfiguration.sensitiveHttpQueryParameters);
-    _dataCollectionPolicy = await DataCollectionPolicyFactory().create();
+    final policy = await DataCollectionPolicyFactory().create();
     // Captured before later awaits, so a consent flow that re-enables
     // collection during init cannot release data saved before the opt-out.
-    final collectionDisabledAtLaunch = !enableDataCollection;
+    _collectionWasOff = !policy.isEnabled || _dataCollectionBeforeInit == false;
+    final choiceBeforeInit = _dataCollectionBeforeInit;
+    if (choiceBeforeInit != null) {
+      unawaited(choiceBeforeInit ? policy.enable() : policy.disable());
+    }
+    _dataCollectionPolicy = policy;
 
     final nativeChannel = _nativeChannel ??= FaroNativeMethods();
     final attributesProvider = await SessionAttributesProviderFactory().create(
@@ -324,9 +365,7 @@ class Faro {
       transport.sessionInvalidatedHandler = sessionManager.invalidateSession;
     }
     final outbox = _outbox = _createOutbox(optionsConfiguration);
-    final optedOut = collectionDisabledAtLaunch || _optedOutBeforeOutbox;
-    _optedOutBeforeOutbox = false;
-    if (optedOut && outbox != null) {
+    if (_collectionWasOff && outbox != null) {
       // Mark the purge pending before any drain can start. Sends and drains
       // wait for it, so re-enabling right after init cannot deliver telemetry
       // saved while collection was off, including a legacy rum_log.json.
@@ -356,7 +395,10 @@ class Faro {
     await FaroOtelBootstrap.initialize();
     // Announce the initial session; the listener emits `session_start`.
     sessionManager.start(
-      previousSessionId: persistedPreviousSession?.currentSessionId,
+      // The previous session may be one the user did not agree to share.
+      previousSessionId: _collectionWasOff
+          ? null
+          : persistedPreviousSession?.currentSessionId,
     );
     await _sessionPersistence?.flush();
     _reportColdStartAfterFirstFrame();
@@ -500,6 +542,8 @@ class Faro {
     final attributes = <String, dynamic>{...?meta.session?.attributes};
     if (previousId != null) {
       attributes['previousSession'] = previousId;
+    } else if (trigger == SessionStartTrigger.collectionEnabled) {
+      attributes.remove('previousSession');
     }
 
     meta = Meta.fromJson({
@@ -687,9 +731,10 @@ class Faro {
       return;
     }
     unawaited(
-      WidgetsBinding.instance.waitUntilFirstFrameRasterized.then(
-        (_) => _nativeIntegration.getAppStart(),
-      ),
+      WidgetsBinding.instance.waitUntilFirstFrameRasterized.then((_) async {
+        if (_collectionWasOff) return;
+        await _nativeIntegration.getAppStart();
+      }),
     );
   }
 
@@ -697,7 +742,8 @@ class Faro {
     FrameVisits.detach();
     await _outbox?.dispose();
     _outbox = null;
-    _optedOutBeforeOutbox = false;
+    _collectionWasOff = false;
+    _collectionEnabledAt = null;
     _dynamicDeviceState?.dispose();
     _dynamicDeviceState = null;
     await _sessionPersistence?.flush();
@@ -1289,13 +1335,11 @@ class Faro {
   Future<void> _enableCrashReporterOnce({
     PersistedSessionRecord? recoveredSession,
   }) async {
-    // Preserve the launch-time consent decision across the native method call.
-    // An app may update the policy while crash reporter setup is in flight.
-    final collectionEnabledAtStart = enableDataCollection;
     try {
       if (_isIOSPlatform()) {
         await _nativeChannel?.enableCrashReporter(const <String, dynamic>{});
-        if (!collectionEnabledAtStart || !enableDataCollection) {
+        // An app may change the setting while the native call is in flight.
+        if (_collectionWasOff) {
           if (_shouldAttemptCrashRecovery) {
             // Do not upload a pending crash while collection is disabled.
             await _nativeChannel?.purgeCrashReport();
@@ -1320,8 +1364,10 @@ class Faro {
         }
       }
       if (_isAndroidPlatform() && _shouldAttemptCrashRecovery) {
+        // Reading also marks the reports as handled, so a dropped one does
+        // not come back on the next launch.
         final crashReports = await _nativeChannel?.getCrashReport();
-        if (crashReports != null) {
+        if (crashReports != null && !_collectionWasOff) {
           final recoveredSessions = _sessionPersistence != null
               ? _recoveredSessionHistory
               : recoveredSession == null
