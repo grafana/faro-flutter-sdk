@@ -683,7 +683,7 @@ void main() {
       },
     );
 
-    test('disabled collection purges cache without delivering it', () async {
+    test('disabled collection neither delivers nor removes batches', () async {
       final transport = outbox();
       await saveEarlier(transport, payload());
       final policy = MockDataCollectionPolicy();
@@ -691,6 +691,10 @@ void main() {
       Faro().dataCollectionPolicy = policy;
       await transport.replayCachedData();
       expect(requests, isEmpty);
+      expect(await (await transport.storeForTesting).pending(), hasLength(1));
+
+      // An opt-out removes them, also when the first attempt was interrupted.
+      await transport.discardCachedData();
       expect(await (await transport.storeForTesting).pending(), isEmpty);
     });
 
@@ -1034,6 +1038,31 @@ void main() {
       await push.replayCachedData();
       await ui.discardCachedData();
       expect(await (await outbox().storeForTesting).pending(), isEmpty);
+    });
+
+    test('an engine that missed an opt-in keeps what another saved', () async {
+      final down = collector((_) async => throw const SocketException('down'));
+      for (final storageOn in [true, false]) {
+        final ui = outbox(destination: down, lease: _EngineLease(process));
+        await ui.send(payload(session: 'ui'));
+        await ui.replayCachedData();
+        final saved = (await (await ui.storeForTesting).pending()).length;
+
+        // Each engine has its own setting; this one was off when it started.
+        final policy = MockDataCollectionPolicy();
+        when(() => policy.isEnabled).thenReturn(false);
+        Faro().dataCollectionPolicy = policy;
+        final push = outbox(
+          destination: down,
+          acceptsNewBatches: storageOn,
+          lease: _EngineLease(process),
+        );
+        await push.replayCachedData();
+        Faro().dataCollectionPolicy = null;
+
+        final onDisk = await outbox(destination: down).storeForTesting;
+        expect(await onDisk.pending(), hasLength(saved));
+      }
     });
 
     test('two delivering engines do not repeat a batch', () async {

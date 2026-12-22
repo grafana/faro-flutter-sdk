@@ -361,11 +361,10 @@ class CollectorOutbox {
       }
       final store = await _getStore();
       if (_disposed || generation != _generation) return;
-      if (!Faro().enableDataCollection) {
-        await discardCachedData();
-        return;
-      }
       if (_discardPending) await _finishPurge(store);
+      // An opt-out in this engine calls [discardCachedData]. Being off alone
+      // removes nothing: the user may have opted in through another engine.
+      if (!Faro().enableDataCollection) return;
       var firstBatch = true;
       while (!_disposed &&
           Faro().enableDataCollection &&
@@ -443,9 +442,9 @@ class CollectorOutbox {
           historical: historical,
           timeout: _requestTimeout,
         );
-        if (_disposed || generation != _generation) return;
-        if (!Faro().enableDataCollection) {
-          await discardCachedData();
+        if (_disposed ||
+            !Faro().enableDataCollection ||
+            generation != _generation) {
           return;
         }
         if (result.isTerminal) {

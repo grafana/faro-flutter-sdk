@@ -2183,6 +2183,8 @@ batch twice, and it also delivers what the others saved. An engine with offline
 storage off still sends its own batches directly, and never removes saved
 batches before they expire. Use the same storage limits in every engine with
 offline storage on, since each one applies its own limits to the shared folder.
+Use the same `collectorHeaders` in all engines too, since a batch is sent with
+the headers of the engine that delivers it.
 Secondary isolates, and an Android engine whose runtime identity is
 unavailable, send directly.
 
@@ -2282,7 +2284,7 @@ telemetry, including the legacy cache. Initialization also discards saved
 telemetry when collection is disabled, including when it is disabled while
 `init` is still running, and even when offline. This includes batches that
 another engine in the process saved. Each engine keeps its own setting until
-it initializes again, so disable collection in every running engine.
+it initializes again, so turn collection on or off in every running engine.
 Re-enabling collection right after `init`, for example from a consent flow,
 waits for that removal, so telemetry saved before the opt-out is never sent.
 

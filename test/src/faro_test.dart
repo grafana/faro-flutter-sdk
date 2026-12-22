@@ -56,6 +56,7 @@ class _RecordingOutboxFactory extends CollectorOutboxFactory {
   final List<CollectorOutbox> created = [];
   final List<bool> acceptsNewBatches = [];
   final List<OfflineStorageConfig> configs = [];
+  final List<OutboxLease> leases = [];
 
   @override
   CollectorOutbox create({
@@ -78,6 +79,7 @@ class _RecordingOutboxFactory extends CollectorOutboxFactory {
     created.add(outbox);
     this.acceptsNewBatches.add(acceptsNewBatches);
     configs.add(config);
+    leases.add(lease);
     return outbox;
   }
 }
@@ -1342,10 +1344,8 @@ void main() {
           when(
             () => service.onConnectivityChanged,
           ).thenAnswer((_) => const Stream<bool>.empty());
-          pod.overrideProvider(
-            collectorOutboxFactoryProvider,
-            (_) => _RecordingOutboxFactory(service),
-          );
+          final factory = _RecordingOutboxFactory(service);
+          pod.overrideProvider(collectorOutboxFactoryProvider, (_) => factory);
           addTearDown(() => pod.removeOverride(collectorOutboxFactoryProvider));
 
           await Faro().init(
@@ -1362,6 +1362,8 @@ void main() {
 
           final collector = Faro().transports.whereType<FaroTransport>().single;
           expect(collectorOutboxOf(collector), isNotNull);
+          // Without it, two engines could deliver the same batch.
+          expect(factory.leases.single, isA<NativeOutboxLease>());
         },
       );
 
