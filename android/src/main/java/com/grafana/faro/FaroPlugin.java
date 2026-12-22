@@ -52,6 +52,7 @@ import io.flutter.plugin.common.MethodChannel.Result;
  */
 public class FaroPlugin implements FlutterPlugin, MethodCallHandler, ActivityAware {
     private static final AtomicBoolean SESSION_PERSISTENCE_OWNER_CLAIMED = new AtomicBoolean(false);
+    private static final OutboxLease OUTBOX_LEASE = new OutboxLease();
 
     /// The MethodChannel that will the communication between Flutter and native Android
     /// This local reference serves to register the plugin with the Flutter Engine and unregister it
@@ -68,6 +69,8 @@ public class FaroPlugin implements FlutterPlugin, MethodCallHandler, ActivityAwa
     private @Nullable Window window;
     private @Nullable Application application;
     private boolean ownsSessionPersistence = false;
+    // Identifies this engine to the process-wide outbox lease without retaining the plugin.
+    private final Object outboxLeaseKey = new Object();
     // Once attached, this engine remains the main engine across Activity detaches.
     private final EngineRoleTracker engineRoleTracker = new EngineRoleTracker();
 
@@ -414,6 +417,7 @@ public class FaroPlugin implements FlutterPlugin, MethodCallHandler, ActivityAwa
         }
         deviceStateSink = null;
         DynamicDeviceState.stopListening(this);
+        OUTBOX_LEASE.remove(outboxLeaseKey);
         releaseSessionPersistenceOwnership();
     }
 
@@ -504,6 +508,17 @@ public class FaroPlugin implements FlutterPlugin, MethodCallHandler, ActivityAwa
                         runtimeInfo.put("ownsSessionPersistence", ownsSessionPersistence);
                         runtimeInfo.put("engineRole", engineRoleTracker.getEngineRole());
                         result.success(runtimeInfo);
+                        break;
+                    case "claimOutboxLease":
+                        OutboxLease.Claim claim = OUTBOX_LEASE.claim(outboxLeaseKey);
+                        Map<String, Object> claimResult = new HashMap<>();
+                        claimResult.put("granted", claim.granted);
+                        claimResult.put("generation", claim.generation);
+                        result.success(claimResult);
+                        break;
+                    case "releaseOutboxLease":
+                        OUTBOX_LEASE.release(outboxLeaseKey);
+                        result.success(null);
                         break;
                     case "getDeviceMetadata":
                         result.success(DeviceMetadata.current(applicationContext));

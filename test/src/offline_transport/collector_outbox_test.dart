@@ -10,6 +10,7 @@ import 'package:faro/src/models/models.dart';
 import 'package:faro/src/navigation/frame_visits/flutter_visit_probe.dart';
 import 'package:faro/src/offline_transport/collector_outbox.dart';
 import 'package:faro/src/offline_transport/internet_connectivity_service.dart';
+import 'package:faro/src/offline_transport/outbox_lease.dart';
 import 'package:faro/src/offline_transport/outbox_retry_policy.dart';
 import 'package:faro/src/transport/batch_transport.dart';
 import 'package:faro/src/transport/faro_base_transport.dart';
@@ -70,6 +71,54 @@ final class _HeldWrites extends IOOverrides {
     when(held.delete).thenAnswer((_) => file.delete());
     return held;
   }
+}
+
+/// The native lease of one process, without the platform channel.
+class _ProcessLease {
+  final Set<Object> _engines = {};
+  Object? _holder;
+  Object? _last;
+  int _generation = 0;
+
+  int? claim(Object engine) {
+    _engines.add(engine);
+    if (_last != engine) {
+      _last = engine;
+      _generation++;
+    }
+    _holder ??= engine;
+    return _holder == engine ? _generation : null;
+  }
+
+  void release(Object engine) {
+    if (_holder == engine) _holder = null;
+  }
+
+  void destroy(Object engine) {
+    release(engine);
+    if (_engines.remove(engine)) _generation++;
+    if (_last == engine) _last = null;
+  }
+}
+
+class _EngineLease implements OutboxLease {
+  _EngineLease(this.process);
+
+  final _ProcessLease process;
+
+  @override
+  Future<int?> claim() async => process.claim(this);
+
+  @override
+  Future<void> release() async => process.release(this);
+}
+
+class _DeniedLease implements OutboxLease {
+  @override
+  Future<int?> claim() async => null;
+
+  @override
+  Future<void> release() async {}
 }
 
 /// The outbox folder of a process without a known identifier.
@@ -149,6 +198,7 @@ void main() {
     FaroTransport? destination,
     OfflineStorageConfig config = const OfflineStorageConfig(enabled: true),
     bool acceptsNewBatches = true,
+    OutboxLease lease = const UnsharedOutboxLease(),
     Duration initialRetryDelay = const Duration(seconds: 10),
     Duration maxRetryDelay = const Duration(seconds: 10),
     Duration requestTimeout = const Duration(seconds: 30),
@@ -157,6 +207,7 @@ void main() {
       collector: destination ?? accepting(),
       config: config,
       acceptsNewBatches: acceptsNewBatches,
+      lease: lease,
       internetConnectivityService: connectivity,
       initialRetryDelay: initialRetryDelay,
       maxRetryDelay: maxRetryDelay,
@@ -509,6 +560,7 @@ void main() {
           await transport.send(payload());
           final store = await transport.storeForTesting;
           expect(store.directory.path, _outboxPath(support.path));
+          await waitUntil(() => requests.isNotEmpty);
           expect(await store.pending(), hasLength(2));
           expect(File('${documents.path}/rum_log.json').existsSync(), isFalse);
           expect(
@@ -825,7 +877,7 @@ void main() {
       expect(requests, isEmpty);
     });
 
-    test('delivers an earlier backlog, then removes the folder', () async {
+    test('delivers an earlier backlog once', () async {
       final earlier = outbox(
         destination: collector((_) async => http.Response('', 503)),
       );
@@ -835,7 +887,10 @@ void main() {
       await transport.replayCachedData();
       expect(requests, hasLength(1));
       expect(jsonDecode(requests.single.body), payload(session: 'earlier'));
-      expect(Directory(_outboxPath(directory.path)).existsSync(), isFalse);
+      final later = drainOnly();
+      await later.replayCachedData();
+      expect(requests, hasLength(1));
+      expect(await (await later.storeForTesting).pending(), isEmpty);
     });
 
     test('leaves a rum_log.json alone, since the app did not opt in', () async {
@@ -861,6 +916,247 @@ void main() {
       await destination.send(payload());
       expect(requests, hasLength(1));
       expect(Directory('${directory.path}/faro-outbox').existsSync(), isFalse);
+    });
+  });
+
+  group('several engines in one process:', () {
+    late _ProcessLease process;
+
+    setUp(() => process = _ProcessLease());
+
+    List<Object?> sentSessions() => [
+      for (final request in requests)
+        ((jsonDecode(request.body) as Map)['meta'] as Map)['session']['id'],
+    ];
+
+    test(
+      'an engine with storage off cannot stop another from saving',
+      () async {
+        final down = collector(
+          (_) async => throw const SocketException('down'),
+        );
+        final push = outbox(
+          destination: down,
+          acceptsNewBatches: false,
+          lease: _EngineLease(process),
+        );
+        await push.replayCachedData();
+
+        final ui = outbox(destination: down, lease: _EngineLease(process));
+        expect(await ui.send(payload(session: 'ui')), OutboxHandoff.saved);
+        await ui.replayCachedData();
+        expect(await (await ui.storeForTesting).pending(), hasLength(1));
+
+        // It may also start while the other one is saving.
+        final later = outbox(
+          destination: down,
+          acceptsNewBatches: false,
+          lease: _EngineLease(process),
+        );
+        await later.replayCachedData();
+        expect(await ui.send(payload(session: 'ui-2')), OutboxHandoff.saved);
+        final onDisk = await outbox(destination: down).storeForTesting;
+        expect(await onDisk.pending(), hasLength(2));
+      },
+    );
+
+    test('batches saved during another delivery are sent once', () async {
+      final held = Completer<http.Response>();
+      final destination = collector(
+        (_) => requests.length == 1
+            ? held.future
+            : Future.value(http.Response('', 202)),
+      );
+      final push = outbox(
+        destination: destination,
+        lease: _EngineLease(process),
+      );
+      final ui = outbox(destination: destination, lease: _EngineLease(process));
+
+      await push.send(payload(session: 'push'));
+      await waitUntil(() => requests.length == 1);
+      expect(await ui.send(payload(session: 'ui')), OutboxHandoff.saved);
+      await ui.replayCachedData();
+      expect(requests, hasLength(1));
+
+      // The pass that is already running also sends what the other engine
+      // saved. Disposing that engine keeps its retry timer out of the way.
+      await ui.dispose();
+      held.complete(http.Response('', 202));
+      await waitUntil(() => requests.length == 2);
+      expect(sentSessions(), ['push', 'ui']);
+      await push.replayCachedData();
+      expect(requests, hasLength(2));
+    });
+
+    test('an engine takes over after another is destroyed', () async {
+      final held = Completer<http.Response>();
+      addTearDown(() => held.complete(http.Response('', 503)));
+      final pushLease = _EngineLease(process);
+      final push = outbox(
+        destination: collector((_) => held.future),
+        lease: pushLease,
+      );
+      await push.send(payload(session: 'push'));
+      await waitUntil(() => requests.length == 1);
+
+      final ui = outbox(lease: _EngineLease(process));
+      await ui.replayCachedData();
+      expect(requests, hasLength(1));
+
+      process.destroy(pushLease);
+      await ui.replayCachedData();
+      expect(sentSessions(), ['push', 'push']);
+      expect(await (await ui.storeForTesting).pending(), isEmpty);
+    });
+
+    test('a retry deadline applies to every engine', () async {
+      final throttled = collector(
+        (_) async => http.Response('', 429, headers: {'retry-after': '60'}),
+      );
+      final push = outbox(destination: throttled, lease: _EngineLease(process));
+      final ui = outbox(destination: throttled, lease: _EngineLease(process));
+      await ui.replayCachedData();
+      await push.send(payload(session: 'push'));
+      await push.replayCachedData();
+      expect(requests, hasLength(1));
+
+      await ui.send(payload(session: 'ui'));
+      await ui.replayCachedData();
+      expect(requests, hasLength(1));
+    });
+
+    test('an opt-out removes what another engine saved', () async {
+      final down = collector((_) async => throw const SocketException('down'));
+      final push = outbox(destination: down, lease: _EngineLease(process));
+      final ui = outbox(destination: down, lease: _EngineLease(process));
+      await push.send(payload(session: 'push'));
+      await push.replayCachedData();
+      await ui.discardCachedData();
+      expect(await (await outbox().storeForTesting).pending(), isEmpty);
+    });
+
+    test('two delivering engines do not repeat a batch', () async {
+      final slow = collector((_) async {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        return http.Response('', 202);
+      });
+      final engines = [
+        for (var i = 0; i < 2; i++)
+          outbox(destination: slow, lease: _EngineLease(process)),
+      ];
+      await Future.wait([
+        for (var i = 0; i < 20; i++)
+          engines[i % 2].send(payload(session: 'batch-$i')),
+      ]);
+      await waitUntil(() => requests.length >= 20);
+      for (final engine in engines) {
+        await engine.replayCachedData();
+      }
+      expect(sentSessions(), hasLength(20));
+      expect(sentSessions().toSet(), hasLength(20));
+    });
+
+    test('an engine with storage off does not apply its own limits', () async {
+      final down = collector((_) async => throw const SocketException('down'));
+      final ui = outbox(destination: down, lease: _EngineLease(process));
+      for (var i = 0; i < 3; i++) {
+        await ui.send(payload(session: 'ui-$i'));
+      }
+      await ui.replayCachedData();
+      final push = outbox(
+        destination: down,
+        config: const OfflineStorageConfig(maxCount: 1),
+        acceptsNewBatches: false,
+        lease: _EngineLease(process),
+      );
+      await push.replayCachedData();
+      expect(await (await outbox().storeForTesting).pending(), hasLength(3));
+    });
+
+    test('a push engine with storage off that starts first keeps the backlog '
+        'within the limits of the UI', () async {
+      final down = collector((_) async => throw const SocketException('down'));
+      final ui = outbox(
+        destination: down,
+        config: const OfflineStorageConfig(maxAge: Duration(days: 7)),
+      );
+      for (var i = 0; i < 3; i++) {
+        await ui.send(payload(session: 'ui-$i'));
+      }
+      await ui.dispose();
+
+      // A new process, which the push message starts.
+      final push = outbox(
+        destination: down,
+        config: const OfflineStorageConfig(
+          maxAge: Duration(microseconds: 1),
+          maxCount: 1,
+          maxBytes: 1,
+        ),
+        acceptsNewBatches: false,
+        lease: _EngineLease(process),
+      );
+      await push.replayCachedData();
+      expect(await (await outbox().storeForTesting).pending(), hasLength(3));
+    });
+
+    test('an engine with storage off keeps the retry deadline', () async {
+      final busy = collector(
+        (_) async => http.Response('', 429, headers: {'retry-after': '3600'}),
+      );
+      final first = outbox(
+        destination: busy,
+        config: const OfflineStorageConfig(maxAge: Duration(milliseconds: 50)),
+      );
+      await first.send(payload(session: 'ui'));
+      await first.replayCachedData();
+      expect(requests, hasLength(1));
+      await first.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      final push = outbox(
+        destination: busy,
+        acceptsNewBatches: false,
+        lease: _EngineLease(process),
+      );
+      await push.replayCachedData();
+      final ui = outbox(destination: busy, lease: _EngineLease(process));
+      expect(await ui.send(payload(session: 'ui-2')), OutboxHandoff.saved);
+      await ui.replayCachedData();
+      expect(requests, hasLength(1));
+    });
+
+    test('a batch that cannot be saved waits for the deadline of another '
+        'engine', () async {
+      final busy = collector(
+        (_) async => http.Response('', 429, headers: {'retry-after': '3600'}),
+      );
+      final ui = outbox(
+        destination: busy,
+        config: const OfflineStorageConfig(maxBytes: 1),
+        lease: _EngineLease(process),
+      );
+      await ui.replayCachedData();
+      final push = outbox(
+        destination: collector(
+          (_) async => http.Response('', 429, headers: {'retry-after': '3600'}),
+        ),
+        lease: _EngineLease(process),
+      );
+      await push.send(payload(session: 'push'));
+      await push.replayCachedData();
+
+      expect(await ui.send(payload(session: 'ui')), OutboxHandoff.notSaved);
+      expect(ui.isThrottled, isTrue);
+    });
+
+    test('batches stay saved when the lease is unavailable', () async {
+      final transport = outbox(lease: _DeniedLease());
+      expect(await transport.send(payload()), OutboxHandoff.saved);
+      await transport.replayCachedData();
+      expect(requests, isEmpty);
+      expect(await (await transport.storeForTesting).pending(), hasLength(1));
     });
   });
 }

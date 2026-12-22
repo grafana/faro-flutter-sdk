@@ -31,13 +31,16 @@ Map<String, dynamic> _payload(Map<String, dynamic> record) {
 /// A saved batch. Payloads are read only when they are ready to be delivered.
 class OutboxEntry {
   /// Describes a committed outbox file.
-  const OutboxEntry(this.file, this.timestamp, this.bytes);
+  const OutboxEntry(this.file, this.timestamp, this.expires, this.bytes);
 
   /// The committed file, uniquely identifying this batch.
   final File file;
 
   /// When the batch first entered persistent storage.
   final DateTime timestamp;
+
+  /// When the batch is removed even if it was not delivered.
+  final DateTime expires;
 
   /// The encoded record size, including its envelope.
   final int bytes;
@@ -50,12 +53,18 @@ class OutboxEntry {
 
 /// Bounded, serialized storage with one committed file per telemetry batch.
 ///
+/// Engines in one process each have their own store on the same directory.
+/// Saving is safe from all of them. Importing, delivering and removing batches
+/// needs the outbox lease, and [refresh] picks up what another engine changed.
+///
 /// A temporary file is flushed before it is renamed into the ready queue.
 /// Network operations must happen outside this store's operation lock.
 class OutboxStore {
-  /// Creates storage in [directory], importing [legacyFile] before delivery.
+  /// Creates storage in [directory].
   ///
-  /// Batches and retry state saved for another [destination] are discarded.
+  /// Batches and retry state saved for another [destination] are ignored.
+  /// Another engine may still deliver such a batch, so it is only removed once
+  /// it expires.
   OutboxStore({
     required this.directory,
     required this.destination,
@@ -63,6 +72,7 @@ class OutboxStore {
     required this.maxBytes,
     required this.maxAge,
     this.legacyFile,
+    this.drainOnly = false,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now {
     if (maxCount <= 0 || maxBytes <= 0 || maxAge <= Duration.zero) {
@@ -86,11 +96,31 @@ class OutboxStore {
   /// Maximum retention age, measured from initial persistence.
   final Duration maxAge;
 
-  /// The previous newline-delimited offline cache, when upgrading.
+  /// The previous newline-delimited offline cache, when upgrading. Imported by
+  /// [importLegacy].
   final File? legacyFile;
+
+  /// Whether this store belongs to an engine with offline storage off, which
+  /// only delivers what is left. Its own limits must not remove what an engine
+  /// with offline storage on saved, so batches go by the expiry saved in them.
+  final bool drainOnly;
+
+  /// Retry files of other collectors older than this no longer matter, since a
+  /// deadline is at most an hour away.
+  static const _staleRetryAge = Duration(days: 1);
+
+  /// Temporary files older than this were left by an interrupted write. A
+  /// newer one may belong to an engine that is saving right now.
+  static const _abandonedWriteAge = Duration(minutes: 10);
   final DateTime Function() _clock;
   final List<OutboxEntry> _entries = [];
   final Map<String, File> _unreadableFiles = {};
+
+  /// Unexpired batches for other collectors, with the time they expire.
+  final Map<String, DateTime> _otherCollectors = {};
+
+  /// Handled batches whose file could not be deleted.
+  final Set<String> _undeleted = {};
   Future<void> _operations = Future<void>.value();
   bool _initialized = false;
 
@@ -144,6 +174,22 @@ class OutboxStore {
     await _prune();
   });
 
+  /// Picks up batches that another engine saved or removed. Batches that are
+  /// already known are not read again.
+  Future<void> refresh() => _locked(() async {
+    if (_initialized) {
+      await _scan();
+    } else {
+      await _initialize();
+    }
+  });
+
+  /// Imports [legacyFile], if there is one. Call before delivering batches.
+  Future<void> importLegacy() => _locked(() async {
+    await _initialize();
+    await _importLegacy();
+  });
+
   /// Removes a terminal batch.
   ///
   /// The entry leaves the index before its file is deleted, so a failed
@@ -151,7 +197,9 @@ class OutboxStore {
   /// again on the next start, which replays it at most once.
   Future<void> remove(OutboxEntry entry) => _locked(() async {
     _entries.removeWhere((item) => item.file.uri == entry.file.uri);
+    _undeleted.add(entry.file.path);
     await _delete(entry.file);
+    _undeleted.remove(entry.file.path);
   });
 
   /// Deletes retained telemetry, retry state and the legacy cache.
@@ -167,6 +215,7 @@ class OutboxStore {
     if (legacy != null) await _delete(legacy);
     _entries.clear();
     _unreadableFiles.clear();
+    _otherCollectors.clear();
     _initialized = true;
   });
 
@@ -210,44 +259,95 @@ class OutboxStore {
         }
       });
 
-  File get _retryFile => File('${directory.path}/retry.json');
+  /// One file per collector, so engines that use different collectors do not
+  /// overwrite each other's deadline.
+  File get _retryFile => File('${directory.path}/retry-$destination.json');
+
+  /// Version 0.20.0 had one retry file for all collectors.
+  Future<void> _migrateRetryFile() async {
+    final previous = File('${directory.path}/retry.json');
+    try {
+      final state = _decodeMap(await previous.readAsString());
+      if (state['destination'] == destination) {
+        await previous.rename(_retryFile.path);
+      }
+    } on FormatException {
+      await _delete(previous);
+    } on PathNotFoundException {
+      // Nothing to migrate, or another engine did it.
+    }
+  }
 
   Future<void> _initialize() async {
     if (_initialized) return;
-    await directory.create(recursive: true);
     _entries.clear();
     _unreadableFiles.clear();
+    _otherCollectors.clear();
+    await _scan();
+    await _migrateRetryFile();
+    _initialized = true;
+  }
+
+  Future<void> _scan() async {
+    await directory.create(recursive: true);
+    final known = {
+      for (final entry in _entries) entry.file.path,
+      ..._unreadableFiles.keys,
+      ..._otherCollectors.keys,
+      ..._undeleted,
+    };
+    final found = <String>{};
     await for (final entity in directory.list(followLinks: false)) {
-      if (entity is File && entity.path.endsWith('.tmp')) {
-        await _delete(entity);
-        continue;
+      if (entity is! File) continue;
+      if (entity.path.endsWith('.tmp')) {
+        await _deleteOlderThan(_abandonedWriteAge, entity);
+      } else if (entity.path.startsWith('${directory.path}/retry') &&
+          entity.path != _retryFile.path) {
+        await _deleteOlderThan(_staleRetryAge, entity);
+      } else if (entity.path.endsWith('.batch.json')) {
+        found.add(entity.path);
+        if (!known.contains(entity.path)) await _recoverFile(entity);
       }
-      if (entity is! File || !entity.path.endsWith('.batch.json')) continue;
-      await _recoverFile(entity);
     }
+    // The store lock keeps saves of this engine out while the scan runs.
+    _entries.removeWhere((entry) => !found.contains(entry.file.path));
+    _unreadableFiles.removeWhere((path, _) => !found.contains(path));
+    _otherCollectors.removeWhere((path, _) => !found.contains(path));
     _sort();
     await _prune();
-    await _importLegacy();
-    _initialized = true;
+  }
+
+  Future<void> _deleteOlderThan(Duration limit, File file) async {
+    try {
+      // ignore: avoid_slow_async_io
+      final modified = await file.lastModified();
+      final age = DateTime.now().difference(modified);
+      if (age > limit) await _delete(file);
+    } on FileSystemException {
+      // Committed or removed meanwhile, or checked again on the next start.
+    }
   }
 
   Future<void> _recoverFile(File file) async {
     try {
       final size = await file.length();
-      if (size > maxBytes) {
+      final record = _decodeMap(await file.readAsString());
+      if (record['version'] != 1 ||
+          record['payload'] is! Map<String, dynamic>) {
+        throw const FormatException('Invalid outbox record.');
+      }
+      if (record['destination'] != destination) {
+        // Saved by an engine that uses another collector, or before the app
+        // changed its collector URL. It must not be delivered to this one.
+        _otherCollectors[file.path] = _savedExpiry(record);
+      } else if (!drainOnly && size > maxBytes) {
         await _delete(file);
       } else {
-        final record = _decodeMap(await file.readAsString());
-        if (record['version'] != 1 ||
-            record['payload'] is! Map<String, dynamic>) {
-          throw const FormatException('Invalid outbox record.');
-        }
-        if (record['destination'] != destination) {
-          // Saved for another collector, for example before the app changed
-          // its collector URL. It must not be delivered to this one.
-          throw const FormatException('Outbox record for another collector.');
-        }
-        _entries.add(OutboxEntry(file, _timestamp(record['timestamp']), size));
+        final timestamp = _timestamp(record['timestamp']);
+        final expires = drainOnly
+            ? _savedExpiry(record)
+            : timestamp.add(maxAge);
+        _entries.add(OutboxEntry(file, timestamp, expires, size));
       }
       _unreadableFiles.remove(file.path);
     } on PathNotFoundException {
@@ -266,6 +366,12 @@ class OutboxStore {
     }
   }
 
+  /// The expiry set by the engine that saved the batch. Version 0.20.0 did not
+  /// save one.
+  DateTime _savedExpiry(Map<String, dynamic> record) => record['expires'] is int
+      ? _timestamp(record['expires'])
+      : _timestamp(record['timestamp']).add(maxAge);
+
   Future<OutboxEntry?> _append(
     String payload,
     DateTime timestamp,
@@ -273,8 +379,10 @@ class OutboxStore {
     bool tolerateCleanupFailure = false,
   }) async {
     if (_clock().difference(timestamp) > maxAge) return null;
+    final expires = timestamp.add(maxAge);
     final contents =
         '{"version":1,"timestamp":${timestamp.millisecondsSinceEpoch},'
+        '"expires":${expires.millisecondsSinceEpoch},'
         '"destination":${jsonEncode(destination)},"payload":$payload}';
     final bytes = utf8.encode(contents).length;
     if (bytes > maxBytes) return null;
@@ -287,7 +395,7 @@ class OutboxStore {
     // before pruning is handled by the same retention check on startup.
     await _atomicWrite(file, contents);
     _unreadableFiles.remove(file.path);
-    final entry = OutboxEntry(file, timestamp, bytes);
+    final entry = OutboxEntry(file, timestamp, expires, bytes);
     _entries.add(entry);
     _sort();
     if (tolerateCleanupFailure) {
@@ -344,10 +452,18 @@ class OutboxStore {
 
   Future<void> _prune() async {
     final now = _clock();
-    while (_entries.isNotEmpty &&
-        (now.difference(_entries.first.timestamp) > maxAge ||
-            _entries.length > maxCount ||
-            _totalBytes > maxBytes)) {
+    for (final other in _otherCollectors.entries.toList()) {
+      if (!now.isAfter(other.value)) continue;
+      await _delete(File(other.key));
+      _otherCollectors.remove(other.key);
+    }
+    for (final entry in _entries.toList()) {
+      if (!now.isAfter(entry.expires)) continue;
+      await _delete(entry.file);
+      _entries.remove(entry);
+    }
+    if (drainOnly) return;
+    while (_entries.length > maxCount || _totalBytes > maxBytes) {
       await _delete(_entries.first.file);
       _entries.removeAt(0);
     }

@@ -8,6 +8,7 @@ public class FaroPlugin: NSObject, FlutterPlugin {
   private static let sessionPersistenceOwnerLock = NSLock()
   private static var sessionPersistenceOwnerClaimed = false
   private var ownsSessionPersistence = false
+  private let outboxLeaseKey = UUID()
   private var crashReportingIntegration: CrashReportingIntegration?
   private let crashReportQueue = DispatchQueue(
     label: "com.grafana.faro.crash-report",
@@ -46,6 +47,7 @@ public class FaroPlugin: NSObject, FlutterPlugin {
     }
 
   deinit {
+    OutboxLease.shared.remove(outboxLeaseKey)
     if ownsSessionPersistence {
       FaroPlugin.sessionPersistenceOwnerLock.lock()
       FaroPlugin.sessionPersistenceOwnerClaimed = false
@@ -142,6 +144,15 @@ public class FaroPlugin: NSObject, FlutterPlugin {
                     "processIdentifier": processIdentifier,
                     "ownsSessionPersistence": ownsSessionPersistence,
                 ])
+            case "claimOutboxLease":
+                let claim = OutboxLease.shared.claim(outboxLeaseKey)
+                result([
+                    "granted": claim.granted,
+                    "generation": claim.generation,
+                ])
+            case "releaseOutboxLease":
+                OutboxLease.shared.release(outboxLeaseKey)
+                result(nil)
             case "getDeviceMetadata":
                 result(DeviceMetadata.current())
             default:

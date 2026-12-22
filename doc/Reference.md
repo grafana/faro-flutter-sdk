@@ -2175,17 +2175,24 @@ offline storage is on, the previous `rum_log.json` cache in the Documents
 directory is imported before delivery. Interrupted imports use deterministic
 file names so importing again does not create extra copies.
 
-Only the Flutter engine that owns the process-scoped
-[session record](#session-lifecycle--rotation) saves and delivers batches. Other
-engines in the same process, such as a headless engine, send their batches
-directly. On Android, an engine whose runtime identity is unavailable also
-sends directly.
+All Flutter engines in a process share its folder, for example the UI engine
+and the headless engine that `firebase_messaging` starts for a push message.
+Each engine with offline storage on saves its own batches, whichever engine
+started first. One engine delivers at a time, so engines do not send the same
+batch twice, and it also delivers what the others saved. An engine with offline
+storage off still sends its own batches directly, and never removes saved
+batches before they expire. Use the same storage limits in every engine with
+offline storage on, since each one applies its own limits to the shared folder.
+Secondary isolates, and an Android engine whose runtime identity is
+unavailable, send directly.
 
 Each saved batch remembers the collector URL and API key it was saved for,
 including an API key set through a custom `x-api-key` header.
-**Batches saved for a different collector are discarded** rather than sent,
-for example after an app update changes `collectorUrl`. A retry wait requested
-by a different collector does not apply either.
+**Batches saved for a different collector are never sent**, for example after
+an app update changes `collectorUrl`. They are removed once they reach `maxAge`
+and do not count toward the other limits, since another engine may still
+deliver them. A retry wait requested by a different collector does not apply
+either.
 
 If a batch cannot be saved, for example because the disk is full or the batch
 is larger than `maxBytes`, the collector makes one direct attempt instead,
@@ -2200,7 +2207,7 @@ dispose. Move to `FaroConfig.offlineStorage` before it is removed in a future
 release.
 
 If offline storage is off but batches were saved by an earlier launch with it
-on, they are delivered once on the next start and the folder is then removed.
+on, they are delivered once on the next start.
 Turning offline storage off does not delete them. A `rum_log.json` file is only
 read while offline storage is on, so it is left alone otherwise.
 
@@ -2273,9 +2280,11 @@ unavailable.
 Disabling data collection cancels retries and requests removal of saved
 telemetry, including the legacy cache. Initialization also discards saved
 telemetry when collection is disabled, including when it is disabled while
-`init` is still running, and even when offline. Re-enabling
-collection right after `init`, for example from a consent flow, waits for that
-removal, so telemetry saved before the opt-out is never sent.
+`init` is still running, and even when offline. This includes batches that
+another engine in the process saved. Each engine keeps its own setting until
+it initializes again, so disable collection in every running engine.
+Re-enabling collection right after `init`, for example from a consent flow,
+waits for that removal, so telemetry saved before the opt-out is never sent.
 
 This provides durable retries within the retention limits, not exactly-once
 delivery. If the collector accepts a batch and the process terminates before

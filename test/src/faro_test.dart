@@ -17,6 +17,7 @@ import 'package:faro/src/native_platform_interaction/faro_native_methods.dart';
 import 'package:faro/src/offline_transport/collector_outbox.dart';
 import 'package:faro/src/offline_transport/internet_connectivity_service.dart';
 import 'package:faro/src/offline_transport/offline_transport.dart';
+import 'package:faro/src/offline_transport/outbox_lease.dart';
 import 'package:faro/src/session/session_manager.dart';
 import 'package:faro/src/session/session_persistence.dart';
 import 'package:faro/src/tracing/faro_span_context.dart';
@@ -62,6 +63,7 @@ class _RecordingOutboxFactory extends CollectorOutboxFactory {
     required OfflineStorageConfig config,
     required bool acceptsNewBatches,
     String? processIdentifier,
+    OutboxLease lease = const UnsharedOutboxLease(),
     InternetConnectivityService? internetConnectivityService,
     String? internetConnectionCheckerUrl,
   }) {
@@ -70,6 +72,7 @@ class _RecordingOutboxFactory extends CollectorOutboxFactory {
       config: config,
       acceptsNewBatches: acceptsNewBatches,
       processIdentifier: processIdentifier,
+      lease: lease,
       internetConnectivityService: internetConnectivityService ?? connectivity,
     );
     created.add(outbox);
@@ -152,6 +155,12 @@ void main() {
       ).thenAnswer((_) async => null);
       when(
         () => mockFaroNativeMethods.purgeCrashReport(),
+      ).thenAnswer((_) async {});
+      when(
+        () => mockFaroNativeMethods.claimOutboxLease(),
+      ).thenAnswer((_) async => {'granted': true, 'generation': 1});
+      when(
+        () => mockFaroNativeMethods.releaseOutboxLease(),
       ).thenAnswer((_) async {});
       when(
         () => mockBatchTransport.addExceptions(any()),
@@ -1322,26 +1331,39 @@ void main() {
         verifyNever(() => mockFaroNativeMethods.getCrashReport());
       });
 
-      test('an Android non-owner engine sends without an outbox', () async {
-        stubRuntimeInfo(ownsPersistence: false);
-        Faro().iosPlatformResolver = () => false;
-        Faro().androidPlatformResolver = () => true;
+      test(
+        'an Android engine without session ownership saves batches',
+        () async {
+          stubRuntimeInfo(ownsPersistence: false);
+          Faro().iosPlatformResolver = () => false;
+          Faro().androidPlatformResolver = () => true;
 
-        await Faro().init(
-          optionsConfiguration: FaroConfig(
-            appName: appName,
-            appVersion: appVersion,
-            appEnv: appEnv,
-            apiKey: apiKey,
-            collectorUrl: 'https://some-url.com',
-            transports: const <FaroTransport>[],
-            offlineStorage: const OfflineStorageConfig(enabled: true),
-          ),
-        );
+          final service = MockInternetConnectivityService();
+          when(
+            () => service.onConnectivityChanged,
+          ).thenAnswer((_) => const Stream<bool>.empty());
+          pod.overrideProvider(
+            collectorOutboxFactoryProvider,
+            (_) => _RecordingOutboxFactory(service),
+          );
+          addTearDown(() => pod.removeOverride(collectorOutboxFactoryProvider));
 
-        final collector = Faro().transports.whereType<FaroTransport>().single;
-        expect(collectorOutboxOf(collector), isNull);
-      });
+          await Faro().init(
+            optionsConfiguration: FaroConfig(
+              appName: appName,
+              appVersion: appVersion,
+              appEnv: appEnv,
+              apiKey: apiKey,
+              collectorUrl: 'https://some-url.com',
+              transports: const <FaroTransport>[],
+              offlineStorage: const OfflineStorageConfig(enabled: true),
+            ),
+          );
+
+          final collector = Faro().transports.whereType<FaroTransport>().single;
+          expect(collectorOutboxOf(collector), isNotNull);
+        },
+      );
 
       test('Android recovery stops when runtime info is unavailable', () async {
         when(

@@ -63,6 +63,14 @@ class FaroNativeMethods {
     );
   }
 
+  Future<Map<String, dynamic>?> claimOutboxLease() {
+    return FaroSdkPlatform.instance.claimOutboxLease();
+  }
+
+  Future<void> releaseOutboxLease() {
+    return FaroSdkPlatform.instance.releaseOutboxLease();
+  }
+
   Future<Map<String, dynamic>?> getDeviceMetadata() {
     return FaroSdkPlatform.instance.getDeviceMetadata();
   }

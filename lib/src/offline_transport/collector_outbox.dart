@@ -7,6 +7,7 @@ import 'package:dartypod/dartypod.dart';
 import 'package:faro/src/configurations/offline_storage_config.dart';
 import 'package:faro/src/faro.dart';
 import 'package:faro/src/offline_transport/internet_connectivity_service.dart';
+import 'package:faro/src/offline_transport/outbox_lease.dart';
 import 'package:faro/src/offline_transport/outbox_retry_policy.dart';
 import 'package:faro/src/offline_transport/outbox_store.dart';
 import 'package:faro/src/transport/faro_transport.dart';
@@ -54,6 +55,7 @@ class CollectorOutboxFactory {
     required OfflineStorageConfig config,
     required bool acceptsNewBatches,
     String? processIdentifier,
+    OutboxLease lease = const UnsharedOutboxLease(),
     InternetConnectivityService? internetConnectivityService,
     String? internetConnectionCheckerUrl,
   }) {
@@ -62,6 +64,7 @@ class CollectorOutboxFactory {
       config: config,
       acceptsNewBatches: acceptsNewBatches,
       processIdentifier: processIdentifier,
+      lease: lease,
       internetConnectivityService: internetConnectivityService,
       internetConnectionCheckerUrl: internetConnectionCheckerUrl,
     );
@@ -82,7 +85,11 @@ class CollectorOutboxFactory {
 ///
 /// Batches are kept per process, in a folder named after
 /// [processIdentifier], and remember the collector they were saved for.
-/// Batches saved for another collector URL or API key are discarded.
+/// Batches saved for another collector URL or API key are never sent here.
+///
+/// All engines in the process save to that folder. The lease makes sure that
+/// only one of them delivers at a time, and tells it when to look for batches
+/// that another engine saved.
 class CollectorOutbox {
   /// Creates an outbox for [collector].
   ///
@@ -92,6 +99,7 @@ class CollectorOutbox {
     required OfflineStorageConfig config,
     bool acceptsNewBatches = true,
     String? processIdentifier,
+    OutboxLease lease = const UnsharedOutboxLease(),
     InternetConnectivityService? internetConnectivityService,
     String? internetConnectionCheckerUrl,
     Duration initialRetryDelay = const Duration(seconds: 1),
@@ -103,6 +111,7 @@ class CollectorOutbox {
        _maxBytes = config.maxBytes,
        _acceptsNewBatches = acceptsNewBatches,
        _processKey = stableHash(processIdentifier ?? ''),
+       _lease = lease,
        _initialRetryDelay = initialRetryDelay,
        _maxRetryDelay = maxRetryDelay,
        _requestTimeout = requestTimeout,
@@ -139,6 +148,13 @@ class CollectorOutbox {
   final int _maxBytes;
   final bool _acceptsNewBatches;
   final String _processKey;
+  final OutboxLease _lease;
+
+  /// How long to wait for another engine that is delivering.
+  static const _leaseRetryDelay = Duration(seconds: 1);
+
+  /// The last seen lease generation. The folder is read again when it changes.
+  int? _leaseGeneration;
 
   /// Identifies the collector, so saved batches are only sent where they
   /// were saved for. Computed when storage is first opened.
@@ -217,6 +233,7 @@ class CollectorOutbox {
             maxCount: _maxCount,
             maxBytes: _maxBytes,
             maxAge: _maxAge,
+            drainOnly: !_acceptsNewBatches,
           );
         }().catchError((Object error, StackTrace stackTrace) {
           _store = null;
@@ -256,7 +273,7 @@ class CollectorOutbox {
       final entry = await store.enqueue(encoded);
       if (entry == null) {
         log('Faro: Batch exceeds offline storage limits; not saved.');
-        return _unsaved(generation);
+        return await _unsaved(generation);
       }
       if (!Faro().enableDataCollection || generation != _generation) {
         try {
@@ -282,11 +299,29 @@ class CollectorOutbox {
   /// A batch that was not saved may get a direct attempt, unless collection
   /// was turned off since it was handed over. Re-enabling must not release
   /// telemetry from before the opt-out.
-  OutboxHandoff _unsaved(int generation) {
+  Future<OutboxHandoff> _unsaved(int generation) async {
     if (_disposed) return OutboxHandoff.notSaved;
+    await _adoptRetryDeadline(generation);
     return Faro().enableDataCollection && generation == _generation
         ? OutboxHandoff.notSaved
         : OutboxHandoff.discarded;
+  }
+
+  /// Another engine may have been asked to wait since this one last delivered.
+  Future<void> _adoptRetryDeadline(int generation) async {
+    try {
+      final store = await _getStore();
+      final saved = (await store.readRetryState()).retryAt;
+      final own = _retryAt;
+      if (saved == null || generation != _generation) return;
+      if (own != null && !saved.isAfter(own)) return;
+      _retryAt = OutboxRetryPolicy.clampServerDeadline(
+        saved,
+        now: DateTime.now(),
+      );
+    } catch (error) {
+      log('Faro: Outbox retry state unavailable (${error.runtimeType}).');
+    }
   }
 
   /// Drains eligible batches on startup, reconnect, foreground or retry timer.
@@ -309,6 +344,7 @@ class CollectorOutbox {
   Future<void> _drainSafely() async {
     final generation = _generation;
     final unreadable = <String>{};
+    var holdsLease = false;
     try {
       await _purge;
       if (!_acceptsNewBatches) {
@@ -330,26 +366,32 @@ class CollectorOutbox {
         return;
       }
       if (_discardPending) await _finishPurge(store);
-      await store.retryUnreadableFiles();
-      if (!_loadedRetryState) {
-        final state = await store.readRetryState();
-        if (_disposed || generation != _generation) return;
-        _failures = state.failures.clamp(0, 30);
-        final saved = state.retryAt;
-        final retryAt = saved == null
-            ? null
-            : OutboxRetryPolicy.clampServerDeadline(saved, now: DateTime.now());
-        _retryAt = retryAt;
-        if (retryAt != saved) {
-          // Save the bound so the next restart does not start a new wait.
-          await store.writeRetryState(retryAt, _failures);
-          if (_disposed || generation != _generation) return;
-        }
-        _loadedRetryState = true;
-      }
+      var firstBatch = true;
       while (!_disposed &&
           Faro().enableDataCollection &&
           generation == _generation) {
+        // Claimed again before every batch: a long backlog must not hide the
+        // batches that another engine saves meanwhile.
+        final leaseGeneration = await _lease.claim();
+        if (leaseGeneration == null) {
+          _schedule(_leaseRetryDelay);
+          return;
+        }
+        holdsLease = true;
+        if (_disposed || generation != _generation) return;
+        if (leaseGeneration != _leaseGeneration) {
+          await store.refresh();
+          _loadedRetryState = false;
+          _leaseGeneration = leaseGeneration;
+        }
+        if (firstBatch) {
+          firstBatch = false;
+          await store.importLegacy();
+          await store.retryUnreadableFiles();
+        }
+        if (!_loadedRetryState && !await _loadRetryState(store, generation)) {
+          return;
+        }
         final entries = await store.pending();
         final paths = entries.map((entry) => entry.file.path).toSet();
         _freshSessions.removeWhere((path, _) => !paths.contains(path));
@@ -358,7 +400,6 @@ class CollectorOutbox {
             _schedule(_maxRetryDelay);
           } else {
             _retryTimer?.cancel();
-            if (!_acceptsNewBatches) await _removeDrainedStore(store);
           }
           return;
         }
@@ -436,19 +477,28 @@ class CollectorOutbox {
       if (!_disposed && Faro().enableDataCollection) {
         _schedule(_maxRetryDelay);
       }
+    } finally {
+      if (holdsLease) await _lease.release();
     }
   }
 
-  /// A drain-only outbox removes its empty directory, so later launches with
-  /// offline storage off skip the outbox entirely.
-  Future<void> _removeDrainedStore(OutboxStore store) async {
-    try {
-      await store.directory.delete(recursive: true);
-    } on FileSystemException {
-      // Checked again on the next launch.
+  /// Loads the retry deadline that this or another engine saved. Returns false
+  /// when the drain was cancelled meanwhile.
+  Future<bool> _loadRetryState(OutboxStore store, int generation) async {
+    final state = await store.readRetryState();
+    if (_disposed || generation != _generation) return false;
+    _failures = state.failures.clamp(0, 30);
+    final saved = state.retryAt;
+    final retryAt = saved == null
+        ? null
+        : OutboxRetryPolicy.clampServerDeadline(saved, now: DateTime.now());
+    _retryAt = retryAt;
+    if (retryAt != saved) {
+      // Save the bound so the next restart does not start a new wait.
+      await store.writeRetryState(retryAt, _failures);
+      if (_disposed || generation != _generation) return false;
     }
-    _store = null;
-    _loadedRetryState = false;
+    return _loadedRetryState = true;
   }
 
   void _schedule(Duration delay) {

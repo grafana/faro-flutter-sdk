@@ -87,6 +87,16 @@ class MethodChannelFaroSdk extends FaroSdkPlatform {
   }
 
   @override
+  Future<Map<String, dynamic>?> claimOutboxLease() {
+    return methodChannel.invokeMapMethod<String, dynamic>('claimOutboxLease');
+  }
+
+  @override
+  Future<void> releaseOutboxLease() {
+    return methodChannel.invokeMethod<void>('releaseOutboxLease');
+  }
+
+  @override
   Future<Map<String, dynamic>?> getDeviceMetadata() {
     return methodChannel.invokeMapMethod<String, dynamic>('getDeviceMetadata');
   }
