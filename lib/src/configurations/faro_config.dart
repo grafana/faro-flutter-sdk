@@ -34,6 +34,7 @@ class FaroConfig {
     this.cpuUsageVitals = true,
     this.anrTracking = false,
     this.refreshRateVitals = false,
+    this.enableFlutterFrameReporting = false,
     this.enableUiActivityMonitoring = true,
     this.fetchVitalsInterval = const Duration(seconds: 30),
     BatchConfig? batchConfig,
@@ -89,6 +90,15 @@ class FaroConfig {
   /// foreground. Despite the name, the SDK no longer collects a refresh rate.
   /// Has no effect on iOS.
   final bool refreshRateVitals;
+
+  /// Experimental slow and frozen frame events on Android and iOS.
+  ///
+  /// Requires FaroFrameBinding at startup and one FaroNavigationObserver on
+  /// a named, opaque Navigator. No binding means no frame events.
+  /// Measures Flutter rendering only, not native views or time on screen.
+  /// Uncertain periods are omitted. Replaces [refreshRateVitals] only when
+  /// the binding is installed.
+  final bool enableFlutterFrameReporting;
 
   /// Whether to monitor widget rebuilds for user action lifecycle tracking.
   ///

@@ -3,6 +3,7 @@ import 'dart:developer';
 import 'package:dartypod/dartypod.dart';
 import 'package:faro/src/core/pod.dart';
 import 'package:faro/src/faro.dart';
+import 'package:faro/src/navigation/frame_visits/frame_visits.dart';
 import 'package:faro/src/navigation/tracked_router_registry.dart';
 import 'package:faro/src/session/session_activity_kind.dart';
 import 'package:faro/src/session/session_manager.dart';
@@ -54,8 +55,36 @@ class FaroNavigationObserver extends RouteObserver<PageRoute<dynamic>> {
   bool _hasLoggedDeferral = false;
 
   @override
+  void didChangeTop(Route<dynamic> topRoute, Route<dynamic>? previousTopRoute) {
+    super.didChangeTop(topRoute, previousTopRoute);
+    if (!FrameVisits.enabled) return;
+    FrameVisits.changedTop(
+      this,
+      topRoute,
+      previousTopRoute,
+      trackedByRouter: _trackedViews().isNotEmpty,
+    );
+  }
+
+  @override
+  void didStartUserGesture(
+    Route<dynamic> route,
+    Route<dynamic>? previousRoute,
+  ) {
+    super.didStartUserGesture(route, previousRoute);
+    FrameVisits.routesFor(this)?.didStartUserGesture(route, previousRoute);
+  }
+
+  @override
+  void didStopUserGesture() {
+    super.didStopUserGesture();
+    FrameVisits.routesFor(this)?.didStopUserGesture();
+  }
+
+  @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
     super.didPop(route, previousRoute);
+    FrameVisits.routesFor(this)?.didPop(route, previousRoute);
     _recordNavigation(
       from: route,
       to: previousRoute,
@@ -68,6 +97,7 @@ class FaroNavigationObserver extends RouteObserver<PageRoute<dynamic>> {
   @override
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
     super.didPush(route, previousRoute);
+    FrameVisits.didPush(this, route, previousRoute);
     _recordNavigation(
       from: previousRoute,
       to: route,
@@ -80,6 +110,9 @@ class FaroNavigationObserver extends RouteObserver<PageRoute<dynamic>> {
   @override
   void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
     super.didReplace(newRoute: newRoute, oldRoute: oldRoute);
+    FrameVisits.routesFor(
+      this,
+    )?.didReplace(newRoute: newRoute, oldRoute: oldRoute);
     _recordNavigation(
       from: oldRoute,
       to: newRoute,
@@ -93,6 +126,7 @@ class FaroNavigationObserver extends RouteObserver<PageRoute<dynamic>> {
   void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
     super.didRemove(route, previousRoute);
     final views = _trackedViews();
+    if (views.isEmpty) FrameVisits.didRemove(this, route, previousRoute);
     // A removed top route reveals the route below, like a pop. Without a
     // tracker, removal keeps its existing behavior and records nothing.
     if (views.isNotEmpty && (previousRoute?.isCurrent ?? false)) {

@@ -703,6 +703,31 @@ void main() {
           transport.dispose();
         });
 
+        test(
+          'a separate pair preserves its capture and the open batch',
+          () async {
+            when(() => dynamicState.current).thenReturn(stateWith(40));
+            final transport = createBatchingTransport();
+            final capture = transport.captureDynamicDeviceState();
+            when(() => dynamicState.current).thenReturn(stateWith(10));
+            transport.addEvent(Event('live'));
+            await transport.flush(
+              Payload(Meta())
+                ..events = [Event('app.jank'), Event('faro.jank.coverage')],
+              capture: capture,
+            );
+            expect(transport.payloadSize(), 1);
+            transport.updatePayloadMeta(Meta());
+            final payloads = sentPayloads();
+            expect(payloads.map(batteryOf), [40, 10]);
+            expect(payloads.map((item) => (item['events'] as List).length), [
+              2,
+              1,
+            ]);
+            transport.dispose();
+          },
+        );
+
         test('a changed value closes the open payload', () {
           when(() => dynamicState.current).thenReturn(stateWith(40));
           final transport = createBatchingTransport();

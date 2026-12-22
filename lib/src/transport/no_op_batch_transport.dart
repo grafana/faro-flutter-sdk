@@ -37,7 +37,10 @@ class NoOpBatchTransport implements BatchTransport {
   void updatePayloadMeta(Meta meta) {}
 
   @override
-  Future<void> flush(Payload payload) async {}
+  Future<void> flush(
+    Payload payload, {
+    DynamicDeviceStateCapture? capture,
+  }) async {}
 
   @override
   void checkPayloadItemLimit() {}

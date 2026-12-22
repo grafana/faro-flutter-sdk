@@ -7,6 +7,7 @@ import 'package:faro/src/configurations/offline_storage_config.dart';
 import 'package:faro/src/data_collection_policy.dart';
 import 'package:faro/src/faro.dart';
 import 'package:faro/src/models/models.dart';
+import 'package:faro/src/navigation/frame_visits/flutter_visit_probe.dart';
 import 'package:faro/src/offline_transport/collector_outbox.dart';
 import 'package:faro/src/offline_transport/internet_connectivity_service.dart';
 import 'package:faro/src/offline_transport/outbox_retry_policy.dart';
@@ -192,6 +193,70 @@ void main() {
   }
 
   group('CollectorOutbox:', () {
+    test('lost acknowledgement retries the original frame window', () async {
+      final destination = collector((_) async {
+        if (requests.length == 1) {
+          throw const SocketException('lost acknowledgement');
+        }
+        return http.Response('', 202);
+      });
+      final queue = outbox(
+        destination: destination,
+        initialRetryDelay: const Duration(milliseconds: 30),
+        maxRetryDelay: const Duration(milliseconds: 30),
+      );
+      final batch = BatchTransport(
+        payload: Payload(Meta(view: ViewMeta('New screen'))),
+        transports: [destination],
+        batchConfig: BatchConfig(enabled: false),
+      );
+      addTearDown(batch.dispose);
+      final probe = VisitProbe(
+        sessionId: 'original',
+        platform: 'android',
+        nextId: () => 'window',
+      );
+      void deliver(int id, int start, int span) {
+        probe.post(start, id);
+        final reports = probe.timings(start + span + 1, [
+          (
+            id: id,
+            startUs: start,
+            buildUs: start,
+            builtUs: start,
+            rasterUs: start,
+            endUs: start + span,
+            spanUs: span,
+          ),
+        ]);
+        for (final report in reports) {
+          unawaited(batch.flush(report.payload, capture: report.device));
+        }
+      }
+
+      deliver(1, 10, 100);
+      probe.start(120, 'Details');
+      deliver(2, 130, 43000);
+      probe.cut(44000, DateTime.utc(2026));
+      deliver(3, 45000, 100);
+      await waitUntil(() => requests.length >= 2);
+      await queue.replayCachedData();
+      expect(requests, hasLength(2));
+      expect(requests.last.bodyBytes, requests.first.bodyBytes);
+      final report = Payload.fromJson(jsonDecode(requests.last.body));
+      expect(report.meta!.session!.id, 'original');
+      expect(report.meta!.view!.name, 'Details');
+      expect(report.events.map((e) => e.name), [
+        'app.jank',
+        'faro.jank.coverage',
+      ]);
+      expect(report.events.map((e) => e.attributes!['faro.jank.window_id']), [
+        'window',
+        'window',
+      ]);
+      expect((await queue.storeForTesting).pending(), completion(isEmpty));
+    });
+
     test('an unreadable oldest file does not stall later delivery', () async {
       final faults = _ReadFailures();
       await IOOverrides.runWithIOOverrides(() async {

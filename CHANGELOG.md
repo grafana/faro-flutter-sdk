@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Count slow and frozen Flutter frames by screen** on Android and iOS.
+  This experimental option is off by default. It requires a frame binding
+  and a navigation observer. With it enabled, removing the top named page
+  also updates the view on subsequent telemetry to the page it reveals.
+  See the [setup and limitations](doc/Reference.md#experimental-flutter-frame-counts).
+
 - **Migration guide for the removed `http_request` event.** Dashboards and
   queries built on the per-request `http_request` event, which stopped in
   0.12.0, can now map each of its fields to the `faro.tracing.fetch` event.
@@ -32,6 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as iOS allows. See the Reference docs for details.
 
 ### Fixed
+
+- **Experimental frame counts** now skip intervals with conflicting screen,
+  session, SDK or platform details instead of sending misleading reports.
 
 - **Tap events now describe the widget the user tapped.** Before, a tap could
   be reported with the `element_description` and `element_type` of a widget on

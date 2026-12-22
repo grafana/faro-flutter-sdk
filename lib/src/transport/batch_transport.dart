@@ -100,7 +100,10 @@ class BatchTransport {
     _payload.meta = meta;
   }
 
-  Future<void> flush(Payload payload) async {
+  Future<void> flush(
+    Payload payload, {
+    DynamicDeviceStateCapture? capture,
+  }) async {
     if (payload.isEmpty()) {
       return;
     }
@@ -108,7 +111,7 @@ class BatchTransport {
     if (payloadJson.isEmpty) {
       return;
     }
-    _addDynamicDeviceState(payloadJson);
+    _addDynamicDeviceState(payloadJson, capture);
 
     // Every transport gets the batch at once, so a slow one doesn't hold back
     // the others, such as when the app may be suspended after [sendNow].
@@ -180,8 +183,11 @@ class BatchTransport {
   ///
   /// A payload without a fresh value goes out without the field. The shared
   /// [Meta] stays untouched, so crash recovery never copies these values.
-  void _addDynamicDeviceState(Map<String, dynamic> payloadJson) {
-    final state = _payloadState;
+  void _addDynamicDeviceState(
+    Map<String, dynamic> payloadJson,
+    DynamicDeviceStateCapture? capture,
+  ) {
+    final state = capture == null ? _payloadState : capture.state;
     final meta = payloadJson['meta'];
     if (state == null || meta is! Map<String, dynamic>) {
       return;
