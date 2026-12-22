@@ -18,6 +18,7 @@
 		A15200000000000000000002 /* DeviceMetadataTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15200000000000000000001 /* DeviceMetadataTests.swift */; };
 		A15300000000000000000002 /* ProcessVitalsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15300000000000000000001 /* ProcessVitalsTests.swift */; };
 		A15200000000000000000004 /* DynamicDeviceStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15200000000000000000003 /* DynamicDeviceStateTests.swift */; };
+		A15400000000000000000002 /* AppLifecycleTrackerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15400000000000000000001 /* AppLifecycleTrackerTests.swift */; };
 		B511AF535290F278CF5DAF24 /* AppStartTrackerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA5ACEA664AC22AE6DD3074A /* AppStartTrackerTests.swift */; };
 		C76BAB755F8132D3850B32A2 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 54FB4329F82A1DBA2EEFE406 /* Foundation.framework */; };
 /* End PBXBuildFile section */
@@ -68,6 +69,7 @@
 		A15200000000000000000001 /* DeviceMetadataTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DeviceMetadataTests.swift; sourceTree = "<group>"; };
 		A15300000000000000000001 /* ProcessVitalsTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ProcessVitalsTests.swift; sourceTree = "<group>"; };
 		A15200000000000000000003 /* DynamicDeviceStateTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DynamicDeviceStateTests.swift; sourceTree = "<group>"; };
+		A15400000000000000000001 /* AppLifecycleTrackerTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AppLifecycleTrackerTests.swift; sourceTree = "<group>"; };
 		DA5ACEA664AC22AE6DD3074A /* AppStartTrackerTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AppStartTrackerTests.swift; sourceTree = "<group>"; };
 		FA00FA00FA00FA00FA00FA00 /* faro */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = faro; path = ../../ios/faro; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -99,6 +101,7 @@
 				A15100000000000000000001 /* CrashReportingIntegrationTests.swift */,
 				A15200000000000000000001 /* DeviceMetadataTests.swift */,
 				A15200000000000000000003 /* DynamicDeviceStateTests.swift */,
+				A15400000000000000000001 /* AppLifecycleTrackerTests.swift */,
 				A15300000000000000000001 /* ProcessVitalsTests.swift */,
 			);
 			name = RunnerTests;
@@ -316,6 +319,7 @@
 				A15100000000000000000002 /* CrashReportingIntegrationTests.swift in Sources */,
 				A15200000000000000000002 /* DeviceMetadataTests.swift in Sources */,
 				A15200000000000000000004 /* DynamicDeviceStateTests.swift in Sources */,
+				A15400000000000000000002 /* AppLifecycleTrackerTests.swift in Sources */,
 				A15300000000000000000002 /* ProcessVitalsTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

@@ -819,10 +819,23 @@ but only meaningful work refreshes the 15-minute inactivity window.
 | Navigation and screen updates from `FaroNavigationObserver` or `setViewMeta` | Meaningful | Refreshes inactivity |
 | `startUserAction` | Meaningful | Refreshes inactivity in the foreground or background |
 | Spans linked to an active user action | Meaningful | Refreshes inactivity |
-| Return to `AppLifecycleState.resumed` | Meaningful | Checks expiry first, then refreshes the valid session |
+| Return to the foreground (`device.app.lifecycle` with `foreground`, from the native lifecycle; from Flutter's lifecycle on web and desktop) | Meaningful | Checks expiry first, then refreshes the valid session |
 | `pushEvent`, `pushLog`, `pushError`, and `pushMeasurement` | Passive | Checks expiry but does not refresh inactivity |
 | Unmarked HTTP and custom spans | Passive | Checks expiry but does not refresh inactivity |
 | Session events, other lifecycle events, asset loads, and automatic vitals | Passive | Checks expiry but does not refresh inactivity |
+
+**App lifecycle.** On Android and iOS, Faro sends the OpenTelemetry
+`device.app.lifecycle` event with one attribute, read from the platform in the
+plugin's native code rather than from Flutter's `AppLifecycleState`:
+
+- **iOS:** `ios.app.state` is `active`, `inactive`, `foreground`, `background`
+  or `terminate`.
+- **Android:** `android.app.state` is `created`, `foreground` or `background`.
+
+When the app goes to the background, Faro sends the open batch right away. On
+iOS it also asks for extra background time, so the batch has a better chance to
+be sent. Web and desktop send no lifecycle event. See
+[App lifecycle](./app-lifecycle.md) for the details.
 
 Use `startUserAction` when application work should explicitly keep a session
 active. Network work refreshes inactivity only when its span is linked to that

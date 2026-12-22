@@ -15,6 +15,7 @@ import 'package:faro/src/device_info/dynamic_device_state_provider.dart';
 import 'package:faro/src/device_info/platform_info_provider.dart';
 import 'package:faro/src/device_info/session_attributes_provider.dart';
 import 'package:faro/src/faro_widgets_binding_observer.dart';
+import 'package:faro/src/integrations/app_lifecycle_integration.dart';
 import 'package:faro/src/integrations/flutter_error_integration.dart';
 import 'package:faro/src/integrations/http_tracking_filter.dart';
 import 'package:faro/src/integrations/http_url_redaction_policy.dart';
@@ -360,20 +361,42 @@ class Faro {
     await _sessionPersistence?.flush();
     _reportColdStartAfterFirstFrame();
 
+    final lifecyclePlatform = _appLifecyclePlatform;
     _widgetsBindingObserver = FaroWidgetsBindingObserver(
       nativeIntegration: _nativeIntegration,
-      sessionManager: sessionManager,
+      // Where the native lifecycle runs, its `foreground` is the return.
+      onReturnToForeground: lifecyclePlatform == null
+          ? () => sessionManager.checkSession(
+              activity: SessionActivityKind.meaningful,
+            )
+          : null,
       onAppBackgrounded: _flushSessionPersistence,
       reportWarmStart: !_platformInfoProvider.isWeb,
       onAppForegrounded: _replayOutbox,
     );
     WidgetsBinding.instance.addObserver(_widgetsBindingObserver!);
+    if (lifecyclePlatform != null) {
+      pod.resolve(appLifecycleIntegrationProvider).start(lifecyclePlatform);
+    }
     if (optionsConfiguration.enableUiActivityMonitoring) {
       _userActionUiActivityMonitor.attach();
       _didAttachUiActivityMonitor = true;
     }
     _isInitialized = true;
     unawaited(_replayOutbox());
+  }
+
+  /// The platform whose native lifecycle this engine follows, or null when
+  /// there is none.
+  ///
+  /// Only Android and iOS define `device.app.lifecycle`, so web and desktop
+  /// follow Flutter's lifecycle and send no event. Every root engine follows
+  /// it, whether or not it owns the process state: each has its own session
+  /// and batch.
+  AppLifecyclePlatform? get _appLifecyclePlatform {
+    if (_isIOSPlatform()) return AppLifecyclePlatform.ios;
+    if (_isAndroidPlatform()) return AppLifecyclePlatform.android;
+    return null;
   }
 
   Future<void> _replayOutbox() async {

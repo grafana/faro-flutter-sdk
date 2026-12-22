@@ -70,4 +70,19 @@ class FaroNativeMethods {
   Future<Map<String, dynamic>?> getProbedDeviceState() {
     return FaroSdkPlatform.instance.getProbedDeviceState();
   }
+
+  /// Tells iOS that every batch sent up to the `background` lifecycle record
+  /// observed at [timestampMillis] has been handed off, so it can end the
+  /// background task it holds for that record.
+  Future<void> backgroundFlushFinished({required int timestampMillis}) {
+    return FaroSdkPlatform.instance.backgroundFlushFinished(
+      timestampMillis: timestampMillis,
+    );
+  }
+
+  /// Tells iOS that this engine shows a Flutter view, so it is preferred over
+  /// a headless one for sending the app lifecycle events.
+  Future<void> engineShowsView() {
+    return FaroSdkPlatform.instance.engineShowsView();
+  }
 }

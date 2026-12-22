@@ -38,8 +38,6 @@ await Faro().runApp(
 - Manually created tracing spans (not automatic HTTP spans, see above)
 - Exceptions and automatic Flutter error capture
 - Session tracking, user identity, navigation, user actions and asset tracking
-- App lifecycle events (`app_lifecycle_changed`), sent when Flutter reports a
-  lifecycle change, for example when the browser tab is hidden or shown again
 
 ## What is not available on web yet
 
@@ -48,6 +46,7 @@ await Faro().runApp(
 | HTTP network tracking                    | Not available. `HttpOverrides` does nothing on web and no HTTP telemetry is sent |
 | Offline storage                          | Ignored. Web has no file system to save batches in, so `FaroConfig.offlineStorage` and the deprecated `OfflineTransport` are ignored and the collector sends each batch directly |
 | CPU, memory, frame and ANR vitals        | Not collected. The related config flags are ignored |
+| App lifecycle events                     | Not sent. OpenTelemetry defines `device.app.lifecycle` only for Android and iOS |
 | Cold and warm start measurements         | Not reported. Cold start depends on native code, and a warm start on web would only cover the time to the next frame |
 | Crash reporting                          | Not collected                                      |
 | Session persistence across page loads    | A page reload starts a new session                 |

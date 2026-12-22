@@ -8,6 +8,8 @@ public class FaroPlugin: NSObject, FlutterPlugin {
   private static let sessionPersistenceOwnerLock = NSLock()
   private static var sessionPersistenceOwnerClaimed = false
   private var ownsSessionPersistence = false
+  private let appLifecycleTracker: AppLifecycleTracker
+  let appLifecycleStreamHandler: AppLifecycleStreamHandler
   private var crashReportingIntegration: CrashReportingIntegration?
   private let crashReportQueue = DispatchQueue(
     label: "com.grafana.faro.crash-report",
@@ -18,6 +20,16 @@ public class FaroPlugin: NSObject, FlutterPlugin {
     label: "com.grafana.faro.process-vitals",
     qos: .utility
   )
+
+  public override convenience init() {
+    self.init(appLifecycleTracker: .shared)
+  }
+
+  init(appLifecycleTracker: AppLifecycleTracker) {
+    self.appLifecycleTracker = appLifecycleTracker
+    appLifecycleStreamHandler = AppLifecycleStreamHandler(tracker: appLifecycleTracker)
+    super.init()
+  }
 
   public static func register(with registrar: FlutterPluginRegistrar) {
     // First thing the SDK does. iOS clears the prewarm flag once the app has
@@ -39,6 +51,15 @@ public class FaroPlugin: NSObject, FlutterPlugin {
       binaryMessenger: registrar.messenger()
     )
     deviceStateChannel.setStreamHandler(DeviceStateStreamHandler())
+
+    // Registration runs on the main thread, during launch or when an engine
+    // is created later. Either way the tracker reads the current state.
+    AppLifecycleTracker.shared.start()
+    let appLifecycleChannel = FlutterEventChannel(
+      name: "faro/app_lifecycle",
+      binaryMessenger: registrar.messenger()
+    )
+    appLifecycleChannel.setStreamHandler(instance.appLifecycleStreamHandler)
   }
     
     private static func isCrashReportAutoEnabled() -> Bool{
@@ -144,6 +165,17 @@ public class FaroPlugin: NSObject, FlutterPlugin {
                 ])
             case "getDeviceMetadata":
                 result(DeviceMetadata.current())
+            case "backgroundFlushFinished":
+                let arguments = call.arguments as? [String: Any]
+                if let timestamp = arguments?["timestampMillis"] as? NSNumber {
+                    appLifecycleTracker.backgroundFlushFinished(
+                        timestampMillis: timestamp.int64Value
+                    )
+                }
+                result(nil)
+            case "engineShowsView":
+                appLifecycleStreamHandler.engineShowsView()
+                result(nil)
             default:
                 result(FlutterMethodNotImplemented);
         }
