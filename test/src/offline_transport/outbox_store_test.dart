@@ -340,6 +340,36 @@ void main() {
       expect(await store().pending(), hasLength(2));
     });
 
+    test('batches another engine removed do not cause an eviction', () async {
+      const text = '0123456789';
+      final size = (await store().enqueue('{"id":1,"text":"$text"}'))!.bytes;
+      await store().clear();
+
+      for (final limits in [
+        (count: 2, bytes: 100000),
+        (count: 1000, bytes: size * 2),
+      ]) {
+        OutboxStore limited() =>
+            store(count: limits.count, bytes: limits.bytes);
+        final first = limited();
+        final second = limited();
+        await first.enqueue('{"id":1,"text":"$text"}');
+        now = now.add(const Duration(seconds: 1));
+        await first.enqueue('{"id":2,"text":"$text"}');
+        // The oldest batch stays, for example because it was unreadable.
+        await second.remove((await second.pending()).last);
+
+        now = now.add(const Duration(seconds: 1));
+        await first.enqueue('{"id":3,"text":"$text"}');
+        final left = [
+          for (final entry in await store().pending())
+            (await entry.readPayload())['id'],
+        ];
+        expect(left, [1, 3]);
+        await store().clear();
+      }
+    });
+
     test('a drain-only store goes by the saved expiry alone', () async {
       await store().enqueue('{"id":1}');
       await store().enqueue('{"id":2,"text":"${'x' * 200}"}');

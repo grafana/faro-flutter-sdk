@@ -75,13 +75,11 @@ final class _HeldWrites extends IOOverrides {
 
 /// The native lease of one process, without the platform channel.
 class _ProcessLease {
-  final Set<Object> _engines = {};
   Object? _holder;
   Object? _last;
   int _generation = 0;
 
   int? claim(Object engine) {
-    _engines.add(engine);
     if (_last != engine) {
       _last = engine;
       _generation++;
@@ -96,7 +94,7 @@ class _ProcessLease {
 
   void destroy(Object engine) {
     release(engine);
-    if (_engines.remove(engine)) _generation++;
+    _generation++;
     if (_last == engine) _last = null;
   }
 }
@@ -693,8 +691,29 @@ void main() {
       expect(requests, isEmpty);
       expect(await (await transport.storeForTesting).pending(), hasLength(1));
 
-      // An opt-out removes them, also when the first attempt was interrupted.
+      // An opt-out removes them.
       await transport.discardCachedData();
+      expect(await (await transport.storeForTesting).pending(), isEmpty);
+    });
+
+    test('the next drain finishes an opt-out that failed', () async {
+      await saveEarlier(outbox(), payload());
+      final policy = MockDataCollectionPolicy();
+      when(() => policy.isEnabled).thenReturn(false);
+      Faro().dataCollectionPolicy = policy;
+
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        channel,
+        (_) async => throw PlatformException(code: 'unavailable'),
+      );
+      final transport = outbox();
+      await transport.discardCachedData();
+
+      messenger.setMockMethodCallHandler(channel, (_) async => directory.path);
+      await transport.replayCachedData();
+      expect(requests, isEmpty);
       expect(await (await transport.storeForTesting).pending(), isEmpty);
     });
 
@@ -1012,6 +1031,19 @@ void main() {
       await ui.replayCachedData();
       expect(sentSessions(), ['push', 'push']);
       expect(await (await ui.storeForTesting).pending(), isEmpty);
+    });
+
+    test('a batch of an engine that never claimed is delivered', () async {
+      final ui = outbox(lease: _EngineLease(process));
+      await ui.replayCachedData();
+
+      // Destroyed after its first save, before it could ask for the lease.
+      final pushLease = _EngineLease(process);
+      await saveEarlier(outbox(lease: pushLease), payload(session: 'push'));
+      process.destroy(pushLease);
+
+      await ui.replayCachedData();
+      expect(sentSessions(), ['push']);
     });
 
     test('a retry deadline applies to every engine', () async {

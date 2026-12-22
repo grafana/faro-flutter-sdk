@@ -3,9 +3,6 @@ package com.grafana.faro;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import java.util.HashSet;
-import java.util.Set;
-
 /**
  * Lets one Flutter engine at a time deliver the offline batches that all engines in the process
  * save to the same folder. Dart isolates of different engines share no memory, so the lease has
@@ -24,14 +21,12 @@ final class OutboxLease {
         }
     }
 
-    private final Set<Object> engines = new HashSet<>();
     private @Nullable Object holder;
     private @Nullable Object lastClaimant;
     private int generation = 0;
 
     /** Claims the lease for {@code engine}. An engine that already holds it keeps it. */
     synchronized Claim claim(@NonNull Object engine) {
-        engines.add(engine);
         // A denied claim counts too: that engine has saved batches the holder has not seen.
         if (lastClaimant != engine) {
             lastClaimant = engine;
@@ -50,12 +45,13 @@ final class OutboxLease {
         }
     }
 
-    /** Forgets a destroyed engine, so the remaining engines take over what it saved. */
+    /**
+     * Forgets a destroyed engine, so the remaining engines take over what it saved. It may have
+     * saved batches without ever claiming the lease, so the generation always changes.
+     */
     synchronized void remove(@NonNull Object engine) {
         release(engine);
-        if (engines.remove(engine)) {
-            generation++;
-        }
+        generation++;
         if (lastClaimant == engine) {
             lastClaimant = null;
         }

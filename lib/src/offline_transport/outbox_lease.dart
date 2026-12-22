@@ -11,7 +11,7 @@ abstract interface class OutboxLease {
   ///
   /// Returns null while another engine delivers. Otherwise returns a
   /// generation, which changes when another engine may have added or removed
-  /// batches. It is 1 as long as only one engine has used the outbox.
+  /// batches. It is 1 as long as the process has had only one engine.
   Future<int?> claim();
 
   /// Ends a delivery pass, so another engine can deliver.

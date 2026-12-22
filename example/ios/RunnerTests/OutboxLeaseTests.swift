@@ -46,4 +46,14 @@ struct OutboxLeaseTests {
     #expect(claim.granted)
     #expect(claim.generation != before)
   }
+
+  @Test("an engine destroyed before its first claim may have saved batches")
+  func destroyedBeforeClaim() {
+    let before = lease.claim(ui).generation
+    lease.remove(background)
+
+    let claim = lease.claim(ui)
+    #expect(claim.granted)
+    #expect(claim.generation != before)
+  }
 }

@@ -547,8 +547,8 @@ void main() {
         expect(await store.pending(), hasLength(1));
 
         Faro().enableDataCollection = false;
-        // Waits for the purge without starting a drain, which would discard
-        // the batches on its own.
+        // Waits for the purge without starting a drain, which would finish a
+        // purge that failed.
         await outbox().dispose();
 
         final saved = store.directory.listSync().where(

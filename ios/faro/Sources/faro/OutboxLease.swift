@@ -7,7 +7,6 @@ final class OutboxLease {
   static let shared = OutboxLease()
 
   private let lock = NSLock()
-  private var engines = Set<UUID>()
   private var holder: UUID?
   private var lastClaimant: UUID?
   private var generation = 0
@@ -18,7 +17,6 @@ final class OutboxLease {
     lock.lock()
     defer { lock.unlock() }
 
-    engines.insert(engine)
     // A denied claim counts too: that engine has saved batches the holder has
     // not seen.
     if lastClaimant != engine {
@@ -42,7 +40,8 @@ final class OutboxLease {
   }
 
   /// Forgets a destroyed engine, so the remaining engines take over what it
-  /// saved.
+  /// saved. It may have saved batches without ever claiming the lease, so the
+  /// generation always changes.
   func remove(_ engine: UUID) {
     lock.lock()
     defer { lock.unlock() }
@@ -50,9 +49,7 @@ final class OutboxLease {
     if holder == engine {
       holder = nil
     }
-    if engines.remove(engine) != nil {
-      generation += 1
-    }
+    generation += 1
     if lastClaimant == engine {
       lastClaimant = nil
     }

@@ -52,11 +52,11 @@ public class OutboxLeaseTest {
     }
 
     @Test
-    public void anUnknownEngineLeavesNoTrace() {
+    public void anEngineDestroyedBeforeItsFirstClaimMayHaveSavedBatches() {
         int before = lease.claim(ui).generation;
         lease.remove(push);
         OutboxLease.Claim claim = lease.claim(ui);
         assertTrue(claim.granted);
-        assertEquals(before, claim.generation);
+        assertNotEquals(before, claim.generation);
     }
 }

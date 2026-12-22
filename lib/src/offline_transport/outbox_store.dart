@@ -400,6 +400,7 @@ class OutboxStore {
     _sort();
     if (tolerateCleanupFailure) {
       try {
+        if (_isOverLimit) await _forgetRemovedBatches(except: entry);
         await _prune();
       } catch (error) {
         // The batch is committed, so callers must not treat it as unsaved and
@@ -443,6 +444,20 @@ class OutboxStore {
 
   int get _totalBytes => _entries.fold(0, (sum, entry) => sum + entry.bytes);
 
+  bool get _isOverLimit => _entries.length > maxCount || _totalBytes > maxBytes;
+
+  /// Drops batches that another engine removed since the last scan. They must
+  /// not count toward the limits, or [_prune] evicts a batch that still fits.
+  Future<void> _forgetRemovedBatches({required OutboxEntry except}) async {
+    final onDisk = {
+      await for (final entity in directory.list(followLinks: false))
+        entity.path,
+    };
+    _entries.removeWhere(
+      (entry) => entry != except && !onDisk.contains(entry.file.path),
+    );
+  }
+
   void _sort() {
     _entries.sort((left, right) {
       final order = left.timestamp.compareTo(right.timestamp);
@@ -463,7 +478,7 @@ class OutboxStore {
       _entries.remove(entry);
     }
     if (drainOnly) return;
-    while (_entries.length > maxCount || _totalBytes > maxBytes) {
+    while (_isOverLimit) {
       await _delete(_entries.first.file);
       _entries.removeAt(0);
     }
