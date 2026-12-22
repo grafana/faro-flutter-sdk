@@ -8,6 +8,7 @@ import 'package:faro/src/transport/batch_transport.dart';
 import 'package:faro/src/user_actions/telemetry_router.dart';
 import 'package:faro/src/user_actions/user_action_types.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 
@@ -52,7 +53,13 @@ void main() {
   late StreamController<Object?> native;
   late AppLifecycleIntegration integration;
 
+  void showView() => TestWidgetsFlutterBinding.instance
+      .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
+  tearDown(TestWidgetsFlutterBinding.instance.resetInternalState);
+
   setUp(() {
+    TestWidgetsFlutterBinding.instance.resetInternalState();
     log = [];
     sessionManager = _MockSessionManager();
     when(
@@ -83,10 +90,14 @@ void main() {
     String state,
     int millis, {
     bool isStartingState = false,
+    bool sendsEvent = true,
+    bool hasUi = true,
   }) => {
     'state': state,
     'timestampMillis': millis,
     'isStartingState': isStartingState,
+    'sendsEvent': sendsEvent,
+    'hasUi': hasUi,
   };
 
   group('AppLifecycleIntegration:', () {
@@ -136,6 +147,7 @@ void main() {
 
     test('a foreground change is the session return and is checked before '
         'the event', () async {
+      showView();
       integration.start(AppLifecyclePlatform.ios);
       await send([
         record('inactive', 1),
@@ -279,6 +291,141 @@ void main() {
         await send([record('background', 7)]);
         verify(transport.sendNow).called(1);
         expect(reports, isEmpty);
+      });
+    });
+
+    test('when another engine sends the event, still checks the session and '
+        'sends the batch', () async {
+      final transport = _MockBatchTransport();
+      when(transport.sendNow).thenAnswer((_) async {});
+      final reports = <int>[];
+      final quiet = AppLifecycleIntegration(
+        telemetryRouter: router,
+        sessionManager: sessionManager,
+        transportResolver: () => transport,
+        openStream: () => native.stream,
+        reportBackgroundFlush: (timestampMillis) async =>
+            reports.add(timestampMillis),
+        reportView: () async {},
+      )..start(AppLifecyclePlatform.ios);
+      addTearDown(quiet.dispose);
+      showView();
+
+      await send([
+        record('background', 1, sendsEvent: false),
+        record('foreground', 2, sendsEvent: false),
+      ]);
+
+      expect(router.events, isEmpty);
+      expect(log, ['checkSession SessionActivityKind.meaningful']);
+      verify(transport.sendNow).called(1);
+      expect(reports, [1]);
+
+      // Chosen later, as when the engine with the UI is gone.
+      await send([record('active', 3)]);
+      expect(router.events.single.attributes, {'ios.app.state': 'active'});
+    });
+
+    test('a return to the app is not a return to a headless engine', () async {
+      integration.start(AppLifecyclePlatform.android);
+      await send([
+        record('background', 1, hasUi: false),
+        record('foreground', 2, hasUi: false),
+      ]);
+
+      expect(log, ['event background', 'event foreground']);
+    });
+
+    test('on iOS, a return counts once the view appears', () async {
+      integration.start(AppLifecyclePlatform.ios);
+      await send([
+        record('background', 1, isStartingState: true),
+        record('foreground', 2),
+      ]);
+      // So far this could be a headless engine.
+      expect(log, ['event background', 'event foreground']);
+
+      showView();
+      showView();
+      expect(log.skip(2), ['checkSession SessionActivityKind.meaningful']);
+    });
+
+    test(
+      'on iOS, a view that appears after the app left is no return',
+      () async {
+        integration.start(AppLifecyclePlatform.ios);
+        await send([record('foreground', 1), record('background', 2)]);
+        showView();
+        expect(log, ['event foreground', 'event background']);
+      },
+    );
+
+    group('tells iOS that this engine shows a view', () {
+      late int reports;
+
+      AppLifecycleIntegration start(
+        AppLifecyclePlatform platform, {
+        Future<void> Function()? reportView,
+      }) {
+        final started = AppLifecycleIntegration(
+          telemetryRouter: router,
+          sessionManager: sessionManager,
+          openStream: () => native.stream,
+          reportView: reportView ?? () async => reports++,
+        )..start(platform);
+        addTearDown(started.dispose);
+        return started;
+      }
+
+      setUp(() => reports = 0);
+
+      void view(AppLifecycleState state) => TestWidgetsFlutterBinding.instance
+          .handleAppLifecycleStateChanged(state);
+
+      test('at start when the view is already there', () {
+        view(AppLifecycleState.resumed);
+        start(AppLifecyclePlatform.ios);
+        expect(reports, 1);
+      });
+
+      test('once, when the view appears later', () {
+        start(AppLifecyclePlatform.ios);
+        expect(reports, 0);
+        view(AppLifecycleState.detached);
+        expect(reports, 0);
+        view(AppLifecycleState.inactive);
+        view(AppLifecycleState.resumed);
+        expect(reports, 1);
+      });
+
+      test('again, when a new view appears after the last one is gone', () {
+        start(AppLifecyclePlatform.ios);
+        view(AppLifecycleState.resumed);
+        view(AppLifecycleState.detached);
+        expect(reports, 1);
+        view(AppLifecycleState.resumed);
+        expect(reports, 2);
+      });
+
+      test('not after dispose', () {
+        start(AppLifecyclePlatform.ios).dispose();
+        view(AppLifecycleState.resumed);
+        expect(reports, 0);
+      });
+
+      test('without throwing when the report fails', () async {
+        view(AppLifecycleState.resumed);
+        start(
+          AppLifecyclePlatform.ios,
+          reportView: () async => throw PlatformException(code: 'NATIVE'),
+        );
+        await pumpEventQueue();
+      });
+
+      test('not on Android, which knows from the activity', () {
+        view(AppLifecycleState.resumed);
+        start(AppLifecyclePlatform.android);
+        expect(reports, 0);
       });
     });
 

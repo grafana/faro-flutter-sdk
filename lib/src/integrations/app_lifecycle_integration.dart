@@ -11,6 +11,7 @@ import 'package:faro/src/transport/batch_transport.dart';
 import 'package:faro/src/user_actions/telemetry_router.dart';
 import 'package:faro/src/user_actions/user_action_types.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 
 /// The platform whose app lifecycle is reported.
 enum AppLifecyclePlatform {
@@ -52,17 +53,27 @@ enum AppLifecyclePlatform {
 /// suspended, frozen or killed before the next interval. On iOS the plugin
 /// holds a background task for it, and the integration reports when every
 /// transport has finished with every batch sent so far, so the task can end.
-class AppLifecycleIntegration implements Disposable {
+///
+/// Every engine in the process listens, because each has its own session and
+/// batch. The native side picks one of them to send the event for each change:
+/// the engine whose UI opened last, or the one that has listened the longest
+/// when none has a UI. A headless engine doesn't refresh its session on
+/// `foreground`: the user returned to the app, not to it.
+class AppLifecycleIntegration
+    with WidgetsBindingObserver
+    implements Disposable {
   /// Creates an integration that reads the native lifecycle stream.
   ///
   /// [reportBackgroundFlush] tells iOS that every batch sent up to the
   /// `background` record observed at the given time has been handed off.
+  /// [reportView] tells iOS that this engine shows a view.
   AppLifecycleIntegration({
     required TelemetryRouter telemetryRouter,
     required SessionManager sessionManager,
     BatchTransportResolver? transportResolver,
     Stream<Object?> Function()? openStream,
     Future<void> Function(int timestampMillis)? reportBackgroundFlush,
+    Future<void> Function()? reportView,
   }) : _telemetryRouter = telemetryRouter,
        _sessionManager = sessionManager,
        _transportResolver = transportResolver ?? (() => null),
@@ -73,7 +84,9 @@ class AppLifecycleIntegration implements Disposable {
            reportBackgroundFlush ??
            ((timestampMillis) => FaroNativeMethods().backgroundFlushFinished(
              timestampMillis: timestampMillis,
-           ));
+           )),
+       _reportView =
+           reportView ?? (() => FaroNativeMethods().engineShowsView());
 
   /// The event channel the native side streams lifecycle states on.
   static const channelName = 'faro/app_lifecycle';
@@ -92,9 +105,17 @@ class AppLifecycleIntegration implements Disposable {
   final BatchTransportResolver _transportResolver;
   final Stream<Object?> Function() _openStream;
   final Future<void> Function(int timestampMillis) _reportBackgroundFlush;
+  final Future<void> Function() _reportView;
   StreamSubscription<Object?>? _subscription;
   AppLifecyclePlatform? _platform;
   String? _lastState;
+
+  /// Whether this engine shows a view, on iOS.
+  bool _showsView = false;
+
+  /// Whether the app returned and this engine is still to show its view, on
+  /// iOS. The view can appear just after `foreground`.
+  bool _returnAwaitsView = false;
 
   /// Starts listening for [platform]'s lifecycle. Calling it again does
   /// nothing until [dispose].
@@ -108,6 +129,41 @@ class AppLifecycleIntegration implements Disposable {
       onError: (Object error) {
         log('Faro: app lifecycle stream failed: $error');
       },
+    );
+    // Android knows it from the activity.
+    if (platform == AppLifecyclePlatform.ios) {
+      _reportViewIn(WidgetsBinding.instance.lifecycleState);
+      WidgetsBinding.instance.addObserver(this);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) =>
+      _reportViewIn(state);
+
+  /// Reports a view that appeared in this engine, if [state] says so.
+  ///
+  /// On iOS only a Flutter view controller sends an engine its lifecycle
+  /// states, so a headless engine never gets one, and `detached` means the
+  /// view controller is gone. The plugin can't ask for the view controller
+  /// itself before Flutter 3.38.
+  void _reportViewIn(AppLifecycleState? state) {
+    final showsView = state != null && state != AppLifecycleState.detached;
+    if (showsView == _showsView) {
+      return;
+    }
+    _showsView = showsView;
+    if (!showsView) {
+      return;
+    }
+    if (_returnAwaitsView) {
+      _returnAwaitsView = false;
+      _refreshSession();
+    }
+    unawaited(
+      _reportView().catchError((Object error) {
+        log('Faro: reporting the view failed (${error.runtimeType}).');
+      }),
     );
   }
 
@@ -124,16 +180,24 @@ class AppLifecycleIntegration implements Disposable {
       state,
       DateTime.fromMillisecondsSinceEpoch(timestampMillis, isUtc: true),
       isStartingState: record['isStartingState'] == true,
+      sendsEvent: record['sendsEvent'] != false,
+      hasUi: _platform == AppLifecyclePlatform.ios
+          ? _showsView
+          : record['hasUi'] != false,
     );
   }
 
-  /// Emits [state], observed at [observedAt], unless it repeats the last one.
+  /// Handles [state], observed at [observedAt], unless it repeats the last one.
   ///
-  /// [isStartingState] marks the process's first state.
+  /// [isStartingState] marks the process's first state. [sendsEvent] is false
+  /// when another engine sends the event for it, and [hasUi] when this engine
+  /// is headless.
   void onState(
     String state,
     DateTime observedAt, {
     bool isStartingState = false,
+    bool sendsEvent = true,
+    bool hasUi = true,
   }) {
     final platform = _platform;
     if (platform == null || state == _lastState) {
@@ -142,22 +206,32 @@ class AppLifecycleIntegration implements Disposable {
     _lastState = state;
     // The starting state never counts as a return, even when the app starts
     // in the foreground.
-    if (!isStartingState && state == foregroundState) {
-      _sessionManager.checkSession(activity: SessionActivityKind.meaningful);
+    final isReturn = !isStartingState && state == foregroundState;
+    if (isReturn && hasUi) {
+      _refreshSession();
+    } else if (state == backgroundState || isReturn) {
+      _returnAwaitsView = isReturn && platform == AppLifecyclePlatform.ios;
     }
-    final event = Event(eventName, attributes: {platform.stateAttribute: state})
-      ..timestamp = observedAt.toUtc().toIso8601String();
-    // Like `session_start`, the event describes the app, not the user action
-    // in progress, so it is not buffered with one.
-    _telemetryRouter.ingest(
-      TelemetryItem.fromEvent(event),
-      activity: SessionActivityKind.passive,
-      skipBuffer: true,
-    );
+    if (sendsEvent) {
+      final event = Event(
+        eventName,
+        attributes: {platform.stateAttribute: state},
+      )..timestamp = observedAt.toUtc().toIso8601String();
+      // Like `session_start`, the event describes the app, not the user action
+      // in progress, so it is not buffered with one.
+      _telemetryRouter.ingest(
+        TelemetryItem.fromEvent(event),
+        activity: SessionActivityKind.passive,
+        skipBuffer: true,
+      );
+    }
     if (state == backgroundState) {
       unawaited(_sendAfterBackground(platform, observedAt));
     }
   }
+
+  void _refreshSession() =>
+      _sessionManager.checkSession(activity: SessionActivityKind.meaningful);
 
   /// Sends the open batch and waits for every batch sent so far, then on iOS
   /// reports it, even when sending failed, so the background task held for
@@ -191,6 +265,7 @@ class AppLifecycleIntegration implements Disposable {
   /// Stops listening. Invoked by dartypod when the init scope is cleared.
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     unawaited(_subscription?.cancel());
     _subscription = null;
   }

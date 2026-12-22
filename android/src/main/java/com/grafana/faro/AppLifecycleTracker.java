@@ -3,6 +3,8 @@ package com.grafana.faro;
 import android.app.Activity;
 import android.app.Application;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -18,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
 
 import io.flutter.Log;
 
@@ -49,6 +52,10 @@ import io.flutter.Log;
  * long after launch, so a record made while nobody listens waits for the next
  * listener. A later listener, such as the engine Flutter recreates on an
  * unhandled configuration change, does not get the records already delivered.
+ *
+ * <p>Every listener gets each change, because each engine has its own session and
+ * batch. One of them is told to send the event: the one whose UI opened last, or the
+ * first one when none has a UI.
  */
 final class AppLifecycleTracker implements Application.ActivityLifecycleCallbacks {
     private static final String TAG = "FaroAppLifecycle";
@@ -61,6 +68,10 @@ final class AppLifecycleTracker implements Application.ActivityLifecycleCallback
     static final String KEY_TIMESTAMP = "timestampMillis";
     /** True on the first record of the process, the starting state. */
     static final String KEY_STARTING_STATE = "isStartingState";
+    /** False when another listener sends the event for the record. */
+    static final String KEY_SENDS_EVENT = "sendsEvent";
+    /** False when the listener's engine is headless. Not set on a replayed record. */
+    static final String KEY_HAS_UI = "hasUi";
 
     /** Bounds the records kept for a listener that has not attached yet. */
     @VisibleForTesting
@@ -69,6 +80,14 @@ final class AppLifecycleTracker implements Application.ActivityLifecycleCallback
     /** Receives each recorded state on the main thread. */
     interface Listener {
         void onState(@NonNull Map<String, Object> record);
+
+        /**
+         * When the listener's engine last got a UI, as a number that grows with each one
+         * in the process, or 0 for a headless engine.
+         */
+        default int uiOrder() {
+            return 0;
+        }
     }
 
     /** Supplies the wall-clock time, so tests can control it. */
@@ -79,6 +98,7 @@ final class AppLifecycleTracker implements Application.ActivityLifecycleCallback
     private static @Nullable AppLifecycleTracker instance;
 
     private final Clock clock;
+    private final Executor poster;
     private final Set<Activity> startedActivities =
             Collections.newSetFromMap(new WeakHashMap<>());
     private final List<Map<String, Object>> pending = new ArrayList<>();
@@ -87,8 +107,9 @@ final class AppLifecycleTracker implements Application.ActivityLifecycleCallback
     private @Nullable Long lastTimestampMillis;
 
     @VisibleForTesting
-    AppLifecycleTracker(@NonNull Clock clock) {
+    AppLifecycleTracker(@NonNull Clock clock, @NonNull Executor poster) {
         this.clock = clock;
+        this.poster = poster;
     }
 
     /**
@@ -107,7 +128,8 @@ final class AppLifecycleTracker implements Application.ActivityLifecycleCallback
             boolean atProcessStart) {
         AppLifecycleTracker tracker = instance;
         if (tracker == null) {
-            tracker = new AppLifecycleTracker(System::currentTimeMillis);
+            Handler mainHandler = new Handler(Looper.getMainLooper());
+            tracker = new AppLifecycleTracker(System::currentTimeMillis, mainHandler::post);
             application.registerActivityLifecycleCallbacks(tracker);
             tracker.start(
                     attachedActivity != null && isStarted(attachedActivity)
@@ -150,7 +172,13 @@ final class AppLifecycleTracker implements Application.ActivityLifecycleCallback
      * Adds [listener] and returns the records nobody has received yet, oldest
      * first. The caller sends them before any change delivered to the listener.
      */
-    synchronized @NonNull List<Map<String, Object>> addListener(@NonNull Listener listener) {
+    @NonNull List<Map<String, Object>> addListener(@NonNull Listener listener) {
+        // A change on its way belongs to the listeners it was recorded for.
+        deliverPending();
+        return attach(listener);
+    }
+
+    private synchronized @NonNull List<Map<String, Object>> attach(@NonNull Listener listener) {
         listeners.add(listener);
         List<Map<String, Object>> undelivered = new ArrayList<>(pending);
         pending.clear();
@@ -199,21 +227,57 @@ final class AppLifecycleTracker implements Application.ActivityLifecycleCallback
             entry.put(KEY_TIMESTAMP, nextTimestampMillis());
             entry.put(KEY_STARTING_STATE, lastState == null);
             lastState = state;
+            pending.add(entry);
+            if (pending.size() > MAX_RECORDS) {
+                pending.remove(0);
+            }
             if (listeners.isEmpty()) {
-                pending.add(entry);
-                if (pending.size() > MAX_RECORDS) {
-                    pending.remove(0);
-                }
                 return;
             }
         }
-        for (Listener listener : listeners) {
-            try {
-                listener.onState(entry);
-            } catch (RuntimeException error) {
-                Log.e(TAG, "Lifecycle listener failed", error);
+        poster.execute(this::deliverPending);
+    }
+
+    /**
+     * Sends the waiting records to every listener, or keeps them for the next one when
+     * the last has left. The sender is picked here and not when the change was observed:
+     * an activity that finishes can stop and destroy its engine in one go.
+     */
+    private void deliverPending() {
+        List<Map<String, Object>> records;
+        List<Listener> receivers;
+        synchronized (this) {
+            if (listeners.isEmpty()) {
+                return;
+            }
+            receivers = new ArrayList<>(listeners);
+            records = new ArrayList<>(pending);
+            pending.clear();
+        }
+        Listener sender = eventSender(receivers);
+        for (Map<String, Object> record : records) {
+            for (Listener listener : receivers) {
+                Map<String, Object> received = new HashMap<>(record);
+                received.put(KEY_SENDS_EVENT, listener == sender);
+                received.put(KEY_HAS_UI, listener.uiOrder() > 0);
+                try {
+                    listener.onState(received);
+                } catch (RuntimeException error) {
+                    Log.e(TAG, "Lifecycle listener failed", error);
+                }
             }
         }
+    }
+
+    /** The one of [receivers] whose UI opened last, or the first when none has one. */
+    private static @NonNull Listener eventSender(@NonNull List<Listener> receivers) {
+        Listener sender = receivers.get(0);
+        for (Listener listener : receivers) {
+            if (listener.uiOrder() > sender.uiOrder()) {
+                sender = listener;
+            }
+        }
+        return sender;
     }
 
     /** Now, or 1 ms after the previous record if that is later. Called holding the lock. */

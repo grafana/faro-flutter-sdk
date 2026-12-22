@@ -28,14 +28,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `android.app.state`, read from the platform in native code instead of from
   Flutter's `AppLifecycleState`, so a full-screen native screen no longer reads
   as leaving the app. **Dashboards and alerts on `app_lifecycle_changed` stop
-  matching**, and web no longer sends a lifecycle event. Returning to the
-  foreground now refreshes the session from the native `foreground` state. See
-  the Reference docs for details.
+  matching**, and web no longer sends a lifecycle event. On Android and iOS,
+  returning to the foreground now refreshes the session from the native
+  `foreground` state. See [App lifecycle](doc/app-lifecycle.md) for details.
 - **Going to the background sends the open batch at once.** Telemetry recorded
   just before the app is suspended or killed, including the `background` event,
   no longer waits for the next batch interval. **On iOS the app keeps running
   in the background until every batch sent so far is handed off**, for as long
-  as iOS allows. See the Reference docs for details.
+  as iOS allows. See [App lifecycle](doc/app-lifecycle.md) for details.
 
 ### Fixed
 

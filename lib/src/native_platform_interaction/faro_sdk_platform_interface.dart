@@ -91,4 +91,8 @@ abstract class FaroSdkPlatform extends PlatformInterface {
       'backgroundFlushFinished() has not been implemented',
     );
   }
+
+  Future<void> engineShowsView() {
+    throw UnimplementedError('engineShowsView() has not been implemented');
+  }
 }

@@ -784,6 +784,79 @@ struct AppLifecycleTrackerTests {
     #expect(tasks.ended == tasks.ids)
   }
 
+  private func sends(_ records: [AppLifecycleTracker.Record]) -> [Bool] {
+    records.compactMap { $0[AppLifecycleTracker.sendsEventKey] as? Bool }
+  }
+
+  @Test("the engine that shows a view sends the event")
+  func theEngineWithTheViewSendsTheEvent() {
+    let center = NotificationCenter()
+    let tracker = makeTracker(center: center, state: .background)
+    tracker.start()
+    // A headless engine starts Faro first. It gets the replay.
+    var headless: [AppLifecycleTracker.Record] = []
+    #expect(states(tracker.addListener { headless.append($0) }.1) == ["background"])
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+
+    // The user's engine listens next, and its view appears after that.
+    var shown: [AppLifecycleTracker.Record] = []
+    let (id, replay) = tracker.addListener { shown.append($0) }
+    #expect(replay.isEmpty)
+    _ = tracker.viewAppeared(for: id)
+    center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+
+    #expect(states(headless) == ["foreground", "active"])
+    #expect(sends(headless) == [true, false])
+    #expect(states(shown) == ["active"])
+    #expect(sends(shown) == [true])
+
+    // Without it, the headless engine sends the events again.
+    tracker.removeListener(id)
+    center.post(name: UIApplication.willResignActiveNotification, object: nil)
+    #expect(sends(headless) == [true, false, true])
+  }
+
+  // Headless ones: the first. With a view: the one that appeared last.
+  @Test("one engine sends the event when several could", arguments: [[0, 0, 0], [1, 2, 1], [3, 2, 0]])
+  func oneEngineSendsTheEvent(orders: [Int]) {
+    let center = NotificationCenter()
+    let tracker = makeTracker(center: center, state: .background)
+    tracker.start()
+    var first: [AppLifecycleTracker.Record] = []
+    var second: [AppLifecycleTracker.Record] = []
+    _ = tracker.addListener(viewOrder: orders[0]) { first.append($0) }
+    _ = tracker.addListener(viewOrder: orders[1]) { second.append($0) }
+    center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    #expect(sends(first) == [orders[2] == 0])
+    #expect(sends(second) == [orders[2] == 1])
+  }
+
+  @Test("the plugin marks its engine as showing a view, also when Dart listens again")
+  func pluginReportsTheView() {
+    let center = NotificationCenter()
+    let tracker = makeTracker(center: center, state: .background)
+    tracker.start()
+    _ = tracker.addListener { _ in }
+    let plugin = FaroPlugin(appLifecycleTracker: tracker)
+    let handler = plugin.appLifecycleStreamHandler
+    var received: [AppLifecycleTracker.Record] = []
+    let sink: FlutterEventSink = { event in
+      if let record = event as? AppLifecycleTracker.Record { received.append(record) }
+    }
+    _ = handler.onListen(withArguments: nil, eventSink: sink)
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    var results: [Any?] = []
+    plugin.handle(FlutterMethodCall(methodName: "engineShowsView", arguments: nil)) { results.append($0) }
+    center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    // A hot restart.
+    _ = handler.onListen(withArguments: nil, eventSink: sink)
+    center.post(name: UIApplication.willResignActiveNotification, object: nil)
+
+    #expect(results.count == 1)
+    #expect(results.allSatisfy { $0 == nil })
+    #expect(sends(received) == [false, true, true])
+  }
+
   @Test("the plugin passes Dart's report to the tracker")
   func pluginReportsTheFlush() throws {
     let center = NotificationCenter()

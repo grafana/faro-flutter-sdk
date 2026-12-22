@@ -242,13 +242,12 @@ public class FaroPlugin implements FlutterPlugin, MethodCallHandler, ActivityAwa
                                 new AppLifecycleTracker.Listener() {
                                     @Override
                                     public void onState(@NonNull Map<String, Object> record) {
-                                        AppLifecycleTracker.Listener self = this;
-                                        mainHandler.post(() -> {
-                                            // Drop a change queued for a cancelled listener.
-                                            if (appLifecycleListener == self) {
-                                                events.success(record);
-                                            }
-                                        });
+                                        events.success(record);
+                                    }
+
+                                    @Override
+                                    public int uiOrder() {
+                                        return engineRoleTracker.getUiOrder();
                                     }
                                 };
                         appLifecycleListener = listener;
@@ -751,14 +750,22 @@ public class FaroPlugin implements FlutterPlugin, MethodCallHandler, ActivityAwa
 
     /** Tracks whether this Flutter engine has ever been attached to an Activity. */
     static final class EngineRoleTracker {
-        private boolean hasAttachedToActivity = false;
+        // Main thread only, like the activity callbacks.
+        private static int lastUiOrder = 0;
+
+        private int uiOrder = 0;
 
         void onActivityAttached() {
-            hasAttachedToActivity = true;
+            uiOrder = ++lastUiOrder;
+        }
+
+        /** When this engine last attached, counted in the process, or 0 if never. */
+        int getUiOrder() {
+            return uiOrder;
         }
 
         String getEngineRole() {
-            return hasAttachedToActivity ? "main" : "headless";
+            return uiOrder > 0 ? "main" : "headless";
         }
     }
 

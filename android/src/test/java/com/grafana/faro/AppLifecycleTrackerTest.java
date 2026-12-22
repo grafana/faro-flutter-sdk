@@ -14,7 +14,7 @@ public class AppLifecycleTrackerTest {
     private long now = 1_000L;
 
     private AppLifecycleTracker tracker() {
-        return new AppLifecycleTracker(() -> now);
+        return new AppLifecycleTracker(() -> now, Runnable::run);
     }
 
     private static List<String> states(List<Map<String, Object>> records) {
@@ -163,6 +163,135 @@ public class AppLifecycleTrackerTest {
 
         assertEquals(List.of("created"), states(replay));
         assertEquals(List.of("foreground", "background"), states(live));
+    }
+
+    /** A listener that keeps what it receives, for an engine that may have a UI. */
+    private static final class Engine implements AppLifecycleTracker.Listener {
+        final List<Map<String, Object>> records = new ArrayList<>();
+        int uiOrder = 0;
+
+        @Override
+        public void onState(Map<String, Object> record) {
+            records.add(record);
+        }
+
+        @Override
+        public int uiOrder() {
+            return uiOrder;
+        }
+
+        List<Object> sends() {
+            return values(AppLifecycleTracker.KEY_SENDS_EVENT);
+        }
+
+        List<Object> values(String key) {
+            List<Object> values = new ArrayList<>();
+            for (Map<String, Object> record : records) {
+                values.add(record.get(key));
+            }
+            return values;
+        }
+    }
+
+    @Test
+    public void theEngineWithTheUiSendsTheEvent() {
+        AppLifecycleTracker tracker = tracker();
+        tracker.start(null, true);
+        // A push handler's engine starts Faro first. It gets the replay.
+        Engine headless = new Engine();
+        assertEquals(List.of("created"), states(tracker.addListener(headless)));
+        TestActivity activity = new TestActivity();
+        tracker.onActivityStarted(activity);
+
+        // The user's engine listens next.
+        Engine ui = new Engine();
+        ui.uiOrder = 1;
+        assertEquals(List.of(), tracker.addListener(ui));
+        tracker.onActivityStopped(activity);
+        tracker.onActivityStarted(activity);
+
+        assertEquals(List.of("foreground", "background", "foreground"), states(headless.records));
+        assertEquals(List.of(true, false, false), headless.sends());
+        assertEquals(
+                List.of(false, false, false), headless.values(AppLifecycleTracker.KEY_HAS_UI));
+        assertEquals(List.of("background", "foreground"), states(ui.records));
+        assertEquals(List.of(true, true), ui.sends());
+        assertEquals(List.of(true, true), ui.values(AppLifecycleTracker.KEY_HAS_UI));
+    }
+
+    @Test
+    public void anEngineDestroyedWithItsActivityLeavesTheEventToAnother() {
+        List<Runnable> posted = new ArrayList<>();
+        AppLifecycleTracker tracker = new AppLifecycleTracker(() -> now, posted::add);
+        TestActivity activity = new TestActivity();
+        tracker.start(activity, false);
+        Engine headless = new Engine();
+        Engine ui = new Engine();
+        ui.uiOrder = 1;
+        tracker.addListener(headless);
+        tracker.addListener(ui);
+
+        // Finishing stops the activity and destroys its engine in one go.
+        tracker.onActivityStopped(activity);
+        tracker.removeListener(ui);
+        posted.forEach(Runnable::run);
+
+        assertEquals(List.of("background"), states(headless.records));
+        assertEquals(List.of(true), headless.sends());
+    }
+
+    @Test
+    public void aChangeWhoseOnlyListenerLeftWaitsForTheNextOne() {
+        List<Runnable> posted = new ArrayList<>();
+        AppLifecycleTracker tracker = new AppLifecycleTracker(() -> now, posted::add);
+        TestActivity activity = new TestActivity();
+        tracker.start(activity, false);
+        Engine first = new Engine();
+        tracker.addListener(first);
+
+        tracker.onActivityStopped(activity);
+        tracker.removeListener(first);
+        posted.forEach(Runnable::run);
+        tracker.onActivityStarted(activity);
+
+        assertEquals(List.of(), first.records);
+        assertEquals(
+                List.of("background", "foreground"),
+                states(tracker.addListener(record -> {})));
+    }
+
+    @Test
+    public void aChangeOnItsWayIsNotTakenByANewListener() {
+        List<Runnable> posted = new ArrayList<>();
+        AppLifecycleTracker tracker = new AppLifecycleTracker(() -> now, posted::add);
+        TestActivity activity = new TestActivity();
+        tracker.start(activity, false);
+        Engine first = new Engine();
+        tracker.addListener(first);
+
+        tracker.onActivityStopped(activity);
+        assertEquals(List.of(), tracker.addListener(record -> {}));
+        posted.forEach(Runnable::run);
+
+        assertEquals(List.of("background"), states(first.records));
+    }
+
+    @Test
+    public void oneEngineSendsTheEventWhenSeveralCould() {
+        // Headless ones: the first. With a UI: the one opened last.
+        for (int[] orders : new int[][] {{0, 0, 0}, {1, 2, 1}, {3, 2, 0}}) {
+            AppLifecycleTracker tracker = tracker();
+            tracker.start(null, true);
+            List<Engine> engines = List.of(new Engine(), new Engine());
+            for (int index = 0; index < 2; index++) {
+                engines.get(index).uiOrder = orders[index];
+                tracker.addListener(engines.get(index));
+            }
+            tracker.onActivityStarted(new TestActivity());
+
+            assertEquals(List.of(orders[2] == 0), engines.get(0).sends());
+            assertEquals(List.of(orders[2] == 1), engines.get(1).sends());
+        }
     }
 
     @Test

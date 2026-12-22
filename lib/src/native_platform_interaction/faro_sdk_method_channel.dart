@@ -105,4 +105,9 @@ class MethodChannelFaroSdk extends FaroSdkPlatform {
       <String, dynamic>{'timestampMillis': timestampMillis},
     );
   }
+
+  @override
+  Future<void> engineShowsView() {
+    return methodChannel.invokeMethod<void>('engineShowsView');
+  }
 }

@@ -79,4 +79,10 @@ class FaroNativeMethods {
       timestampMillis: timestampMillis,
     );
   }
+
+  /// Tells iOS that this engine shows a Flutter view, so it is preferred over
+  /// a headless one for sending the app lifecycle events.
+  Future<void> engineShowsView() {
+    return FaroSdkPlatform.instance.engineShowsView();
+  }
 }

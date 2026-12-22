@@ -17,6 +17,7 @@ import 'package:faro/src/transport/batch_transport.dart';
 import 'package:faro/src/transport/faro_transport.dart';
 import 'package:faro/src/user_actions/telemetry_router.dart';
 import 'package:faro/src/user_actions/user_action_types.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -631,6 +632,105 @@ void main() {
       expect(manager.lastActivityAt, initialActivityAt);
       expect(capturedEventNames(), isNot(contains('app_lifecycle_changed')));
     });
+
+    /// Leaves the app and returns after 5 minutes, as Flutter reports it.
+    void leaveAndReturn() {
+      final binding = WidgetsBinding.instance;
+      [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ].forEach(binding.handleAppLifecycleStateChanged);
+      now = now.add(const Duration(minutes: 5));
+      [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ].forEach(binding.handleAppLifecycleStateChanged);
+    }
+
+    void stubMobileEngine({required bool ownsProcessState}) {
+      Faro().mobilePlatformResolver = () => true;
+      when(
+        () => mockFaroNativeMethods.getSessionRuntimeInfo(
+          claimSessionPersistence: any(named: 'claimSessionPersistence'),
+        ),
+      ).thenAnswer(
+        (_) async => <String, dynamic>{
+          'processIdentifier': 'com.example.app',
+          'ownsSessionPersistence': ownsProcessState,
+        },
+      );
+      const channel = MethodChannel(AppLifecycleIntegration.channelName);
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            ..setMockMethodCallHandler(channel, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    }
+
+    test(
+      'a return refreshes the session where there is no native lifecycle',
+      () async {
+        Faro().mobilePlatformResolver = () => false;
+        await initFaro();
+        final manager = pod.resolve(sessionManagerProvider);
+
+        leaveAndReturn();
+
+        expect(manager.lastActivityAt, now);
+      },
+    );
+
+    test('a second engine follows the native lifecycle too', () async {
+      // As when a push handler's engine started Faro first and owns the
+      // process state, and the user then opened the app.
+      stubMobileEngine(ownsProcessState: false);
+      Faro().androidPlatformResolver = () => true;
+      MockStreamHandlerEventSink? native;
+      const channel = EventChannel(AppLifecycleIntegration.channelName);
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            ..setMockStreamHandler(
+              channel,
+              MockStreamHandler.inline(
+                onListen: (arguments, events) => native = events,
+              ),
+            );
+      addTearDown(() => messenger.setMockStreamHandler(channel, null));
+      await initFaro();
+      final manager = pod.resolve(sessionManagerProvider);
+      Future<void> send(String state, {required bool sendsEvent}) async {
+        native?.success(<String, Object>{
+          'state': state,
+          'timestampMillis': now.millisecondsSinceEpoch,
+          'isStartingState': false,
+          'sendsEvent': sendsEvent,
+        });
+        await pumpEventQueue();
+      }
+
+      await send('background', sendsEvent: true);
+      expect(capturedEventNames(), contains('device.app.lifecycle'));
+
+      now = now.add(const Duration(minutes: 5));
+      await send('foreground', sendsEvent: false);
+      expect(manager.lastActivityAt, now);
+    });
+
+    test(
+      'only the native lifecycle refreshes the session where it runs',
+      () async {
+        stubMobileEngine(ownsProcessState: true);
+        Faro().androidPlatformResolver = () => true;
+        await initFaro();
+        final manager = pod.resolve(sessionManagerProvider);
+        final initialActivityAt = manager.lastActivityAt;
+
+        leaveAndReturn();
+
+        expect(manager.lastActivityAt, initialActivityAt);
+      },
+    );
 
     test('generic telemetry remains passive before the timeout', () async {
       await initFaro();

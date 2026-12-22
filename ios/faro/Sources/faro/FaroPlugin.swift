@@ -9,6 +9,7 @@ public class FaroPlugin: NSObject, FlutterPlugin {
   private static var sessionPersistenceOwnerClaimed = false
   private var ownsSessionPersistence = false
   private let appLifecycleTracker: AppLifecycleTracker
+  let appLifecycleStreamHandler: AppLifecycleStreamHandler
   private var crashReportingIntegration: CrashReportingIntegration?
   private let crashReportQueue = DispatchQueue(
     label: "com.grafana.faro.crash-report",
@@ -26,6 +27,7 @@ public class FaroPlugin: NSObject, FlutterPlugin {
 
   init(appLifecycleTracker: AppLifecycleTracker) {
     self.appLifecycleTracker = appLifecycleTracker
+    appLifecycleStreamHandler = AppLifecycleStreamHandler(tracker: appLifecycleTracker)
     super.init()
   }
 
@@ -57,7 +59,7 @@ public class FaroPlugin: NSObject, FlutterPlugin {
       name: "faro/app_lifecycle",
       binaryMessenger: registrar.messenger()
     )
-    appLifecycleChannel.setStreamHandler(AppLifecycleStreamHandler())
+    appLifecycleChannel.setStreamHandler(instance.appLifecycleStreamHandler)
   }
     
     private static func isCrashReportAutoEnabled() -> Bool{
@@ -170,6 +172,9 @@ public class FaroPlugin: NSObject, FlutterPlugin {
                         timestampMillis: timestamp.int64Value
                     )
                 }
+                result(nil)
+            case "engineShowsView":
+                appLifecycleStreamHandler.engineShowsView()
                 result(nil)
             default:
                 result(FlutterMethodNotImplemented);

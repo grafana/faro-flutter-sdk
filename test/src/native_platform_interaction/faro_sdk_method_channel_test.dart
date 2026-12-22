@@ -101,7 +101,7 @@ void main() {
     });
   });
 
-  group('MethodChannelFaroSdk.backgroundFlushFinished', () {
+  group('MethodChannelFaroSdk app lifecycle calls', () {
     final platform = MethodChannelFaroSdk();
     final calls = <MethodCall>[];
 
@@ -123,6 +123,11 @@ void main() {
       await platform.backgroundFlushFinished(timestampMillis: 1765790000000);
       expect(calls.single.method, 'backgroundFlushFinished');
       expect(calls.single.arguments, {'timestampMillis': 1765790000000});
+    });
+
+    test('says that the engine shows a view', () async {
+      await platform.engineShowsView();
+      expect(calls.single.method, 'engineShowsView');
     });
   });
 }

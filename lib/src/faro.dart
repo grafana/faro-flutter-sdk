@@ -361,14 +361,23 @@ class Faro {
     await _sessionPersistence?.flush();
     _reportColdStartAfterFirstFrame();
 
+    final lifecyclePlatform = _appLifecyclePlatform;
     _widgetsBindingObserver = FaroWidgetsBindingObserver(
       nativeIntegration: _nativeIntegration,
+      // Where the native lifecycle runs, its `foreground` is the return.
+      onReturnToForeground: lifecyclePlatform == null
+          ? () => sessionManager.checkSession(
+              activity: SessionActivityKind.meaningful,
+            )
+          : null,
       onAppBackgrounded: _flushSessionPersistence,
       reportWarmStart: !_platformInfoProvider.isWeb,
       onAppForegrounded: _replayOutbox,
     );
     WidgetsBinding.instance.addObserver(_widgetsBindingObserver!);
-    _startAppLifecycle();
+    if (lifecyclePlatform != null) {
+      pod.resolve(appLifecycleIntegrationProvider).start(lifecyclePlatform);
+    }
     if (optionsConfiguration.enableUiActivityMonitoring) {
       _userActionUiActivityMonitor.attach();
       _didAttachUiActivityMonitor = true;
@@ -377,24 +386,17 @@ class Faro {
     unawaited(_replayOutbox());
   }
 
-  /// Starts the `device.app.lifecycle` events, read from native code.
+  /// The platform whose native lifecycle this engine follows, or null when
+  /// there is none.
   ///
-  /// Only Android and iOS define the event, so web and desktop send none. Only
-  /// the engine that owns the process state sends them, because the lifecycle
-  /// belongs to the process, not to one engine.
-  void _startAppLifecycle() {
-    final AppLifecyclePlatform platform;
-    if (_isIOSPlatform()) {
-      platform = AppLifecyclePlatform.ios;
-    } else if (_isAndroidPlatform()) {
-      platform = AppLifecyclePlatform.android;
-    } else {
-      return;
-    }
-    if (!_ownsProcessState) {
-      return;
-    }
-    pod.resolve(appLifecycleIntegrationProvider).start(platform);
+  /// Only Android and iOS define `device.app.lifecycle`, so web and desktop
+  /// follow Flutter's lifecycle and send no event. Every root engine follows
+  /// it, whether or not it owns the process state: each has its own session
+  /// and batch.
+  AppLifecyclePlatform? get _appLifecyclePlatform {
+    if (_isIOSPlatform()) return AppLifecyclePlatform.ios;
+    if (_isAndroidPlatform()) return AppLifecyclePlatform.android;
+    return null;
   }
 
   Future<void> _replayOutbox() async {
