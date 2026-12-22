@@ -1,5 +1,6 @@
 import 'package:dartastic_opentelemetry/dartastic_opentelemetry.dart' as otel;
 import 'package:faro/src/core/pod.dart';
+import 'package:faro/src/faro.dart';
 import 'package:faro/src/models/models.dart';
 import 'package:faro/src/models/span_record.dart';
 import 'package:faro/src/models/user_action_context.dart';
@@ -34,7 +35,13 @@ class FaroExporter implements otel.SpanExporter {
   }
 
   void _sendSpansToFaro(List<otel.Span> spans) {
+    final collectionEnabledAt = Faro().collectionEnabledAt;
     for (final otelSpan in spans) {
+      // Part of this span happened while data collection was disabled.
+      if (collectionEnabledAt != null &&
+          otelSpan.startTime.isBefore(collectionEnabledAt)) {
+        continue;
+      }
       final spanRecord = SpanRecord(otelReadOnlySpan: otelSpan);
       final attributes = spanRecord.getFaroEventAttributes();
 

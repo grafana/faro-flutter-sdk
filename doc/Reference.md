@@ -691,7 +691,8 @@ sessions that exceed them, so a longer client-side value would cause silent
 data loss.
 
 **Lifecycle events.** Faro emits `session_start` whenever it creates a session
-on cold start, expiry, explicit reset, or receiver invalidation.
+on cold start, expiry, explicit reset, receiver invalidation, or when
+[data collection](#data-collection-control) is turned on.
 `session_extend` is a web-only event that means user activity kept an existing
 session alive, so it does not apply when Flutter rotation creates a new session
 ID. Use `previousSession` rather than the event name to identify linked
@@ -2115,7 +2116,7 @@ locally cached configuration.
 
 ### Data Collection Control
 
-Enable or disable data collection at runtime. This setting is automatically persisted across app restarts.
+Enable or disable data collection before Faro starts or at runtime. This setting is automatically persisted across app restarts.
 
 ```dart
 // Check current state
@@ -2124,6 +2125,36 @@ bool isEnabled = Faro().enableDataCollection;
 // Disable data collection (automatically persisted)
 Faro().enableDataCollection = false;
 ```
+
+**Applying consent at startup.** If your app stores the user's choice itself,
+set it before `runApp` or `init`:
+
+```dart
+WidgetsFlutterBinding.ensureInitialized();
+Faro().enableDataCollection = await loadConsent();
+
+await Faro().runApp(
+  optionsConfiguration: faroConfig,
+  appRunner: () => runApp(const MyApp()),
+);
+```
+
+A value set before `init` replaces the persisted one, in both directions. Until
+`init` has loaded the persisted setting, the getter returns the value you set,
+or `true` if you set none.
+
+**While collection is disabled**, Faro does not collect, buffer, save or send
+telemetry through any transport, including custom ones. Turning it off discards
+batches that have not been sent, offline batches, and the active user action.
+
+**When collection is enabled while the app runs**, Faro starts a new session,
+makes a new sampling decision and emits `session_start`. It does not send
+anything from before that point:
+
+- The new session has no `previousSession` attribute.
+- Spans and user actions that started earlier are dropped.
+- The cold start and crashes recovered from an earlier launch are not reported
+  for this launch.
 
 **Persistence behavior:**
 

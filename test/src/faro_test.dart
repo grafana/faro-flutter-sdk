@@ -504,6 +504,16 @@ void main() {
         verifyNothingSent();
       });
 
+      test('an opt-out before init discards saved data', () async {
+        Faro().enableDataCollection = false;
+        await initialize();
+        // Turning collection back on must not release the old batch.
+        Faro().enableDataCollection = true;
+        await outbox().replayCachedData();
+        verifyNothingSent();
+        expect(await (await outbox().storeForTesting).pending(), isEmpty);
+      });
+
       test('an opt-out while init is running discards saved data', () async {
         final runtimeInfo = Completer<Map<String, dynamic>?>();
         final requested = Completer<void>();
@@ -795,6 +805,29 @@ void main() {
         expect(stored?.currentSessionId, currentSessionId);
         expect(stored?.previousSessionId, 'persisted-session');
         expect(stored?.isSampled, isTrue);
+      });
+
+      test('an opt-out at launch does not link the prior session', () async {
+        await seedPersistedSession('persisted-session');
+        stubRuntimeInfo(ownsPersistence: true);
+
+        Faro().enableDataCollection = false;
+        await Faro().init(optionsConfiguration: createConfig());
+        Faro().enableDataCollection = true;
+        final sessionId = Faro().meta.session?.id;
+
+        expect(
+          Faro().meta.session?.attributes,
+          isNot(contains('previousSession')),
+        );
+        // Reset waits for the queued session write.
+        await Faro.resetForTesting();
+        final persistence = await persistenceFactory.create(
+          processIdentifier: 'com.example.app',
+        );
+        final stored = await persistence.load();
+        expect(stored?.currentSessionId, sessionId);
+        expect(stored?.previousSessionId, isNull);
       });
 
       test('explicit reset replaces the persisted session record', () async {
@@ -1473,6 +1506,90 @@ void main() {
           verify(() => mockFaroNativeMethods.purgeCrashReport()).called(1);
         },
       );
+
+      test('iOS discards a crash after an opt-out before init', () async {
+        stubRuntimeInfo(ownsPersistence: true);
+        Faro().iosPlatformResolver = () => true;
+        Faro().androidPlatformResolver = () => false;
+
+        Faro().enableDataCollection = false;
+        await Faro().init(
+          optionsConfiguration: createConfig(enableCrashReporting: true),
+        );
+        await pumpEventQueue();
+
+        verifyNever(() => mockFaroNativeMethods.getCrashReport());
+        verify(() => mockFaroNativeMethods.purgeCrashReport()).called(1);
+      });
+
+      group('Android crash from before consent', () {
+        late Completer<List<String>?> crashReports;
+
+        setUp(() {
+          crashReports = Completer<List<String>?>();
+          stubRuntimeInfo(ownsPersistence: true);
+          Faro().iosPlatformResolver = () => false;
+          Faro().androidPlatformResolver = () => true;
+          when(
+            () => mockFaroNativeMethods.getCrashReport(),
+          ).thenAnswer((_) => crashReports.future);
+        });
+
+        Future<void> initWithPendingCrash({VoidCallback? afterInit}) async {
+          await Faro().init(
+            optionsConfiguration: createConfig(
+              persistSession: false,
+              enableCrashReporting: true,
+            ),
+          );
+          afterInit?.call();
+          crashReports.complete([
+            json.encode({
+              'reason': 'CRASH',
+              'status': 1,
+              'timestamp': DateTime.utc(2026, 8, 14, 12).millisecondsSinceEpoch,
+              'processName': 'com.example.app',
+            }),
+          ]);
+          await pumpEventQueue();
+        }
+
+        void verifyCrashSent(int times) {
+          if (times == 0) {
+            verifyNever(
+              () => mockFaroTransport.sendHistoricalAcknowledged(any()),
+            );
+            return;
+          }
+          verify(
+            () => mockFaroTransport.sendHistoricalAcknowledged(any()),
+          ).called(times);
+        }
+
+        test('is sent when collection is on', () async {
+          await initWithPendingCrash();
+
+          verifyCrashSent(1);
+        });
+
+        test('is not sent after an opt-out before init', () async {
+          Faro().enableDataCollection = false;
+          await initWithPendingCrash();
+
+          verifyCrashSent(0);
+        });
+
+        test('is not sent when collection is re-enabled', () async {
+          SharedPreferences.setMockInitialValues({
+            'faro_enable_data_collection': false,
+          });
+          await initWithPendingCrash(
+            afterInit: () => Faro().enableDataCollection = true,
+          );
+
+          verifyCrashSent(0);
+        });
+      });
 
       test('iOS retains the pending crash when purge fails', () async {
         stubRuntimeInfo(ownsPersistence: true);

@@ -1,3 +1,4 @@
+import 'package:faro/src/faro.dart';
 import 'package:faro/src/transport/batch_transport.dart';
 import 'package:faro/src/user_actions/user_action_types.dart';
 
@@ -11,7 +12,10 @@ class TelemetryItemDispatcher {
   const TelemetryItemDispatcher._();
 
   /// Sends [item] to [transport] via the matching typed method.
+  ///
+  /// Drops [item] while data collection is disabled, so nothing is buffered.
   static void dispatch(TelemetryItem item, BatchTransport transport) {
+    if (!Faro().enableDataCollection) return;
     final capture = item.deviceState;
     switch (item.type) {
       case TelemetryItemType.event:
