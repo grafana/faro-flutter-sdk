@@ -10,6 +10,7 @@ import 'package:faro/src/native_platform_interaction/faro_native_methods.dart';
 import 'package:faro/src/tracing/faro_exporter.dart';
 import 'package:faro/src/tracing/faro_user_action_span_processor.dart';
 import 'package:faro/src/transport/batch_transport.dart';
+import 'package:faro/src/transport/faro_base_transport.dart';
 import 'package:faro/src/transport/faro_transport.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -27,6 +28,18 @@ class _FirstFrameBinding extends AutomatedTestWidgetsFlutterBinding {
 
   @override
   Future<void> get waitUntilFirstFrameRasterized => firstFrame.future;
+}
+
+/// Records payloads. [hold] keeps a send in flight until it completes.
+class _HoldingTransport extends BaseTransport {
+  final List<String> sent = [];
+  Completer<void>? hold;
+
+  @override
+  Future<void> send(Map<String, dynamic> payloadJson) async {
+    sent.add(jsonEncode(payloadJson));
+    await hold?.future;
+  }
 }
 
 /// Covers https://github.com/grafana/faro-flutter-sdk/issues/359 with the real
@@ -63,7 +76,12 @@ void main() {
       BatchTransportFactory().reset();
     });
 
-    FaroConfig createConfig({required bool batching}) => FaroConfig(
+    FaroConfig createConfig({
+      required bool batching,
+      bool crashReporting = false,
+    }) => FaroConfig(
+      enableCrashReporting: crashReporting,
+      persistSession: !crashReporting,
       appName: 'TestApp',
       appVersion: '1.0.0',
       appEnv: 'test',
@@ -339,6 +357,162 @@ void main() {
           expect(sent('measurements', 'type'), isEmpty);
         },
       );
+    });
+
+    group('turning collection off and on while work is in flight', () {
+      void optOutAndBackIn() {
+        Faro().enableDataCollection = false;
+        Faro().enableDataCollection = true;
+      }
+
+      test('does not send the cold start', () async {
+        final appStart = Completer<Map<String, dynamic>?>();
+        when(
+          () => nativeMethods.getAppStart(),
+        ).thenAnswer((_) => appStart.future);
+        await initFaro();
+        binding.firstFrame.complete();
+        await pumpEventQueue();
+        verify(() => nativeMethods.getAppStart()).called(1);
+
+        optOutAndBackIn();
+        appStart.complete({
+          'appStartDurationMillis': 1200,
+          'isUserVisibleColdStart': true,
+        });
+        await pumpEventQueue();
+
+        expect(sent('measurements', 'type'), isEmpty);
+      });
+
+      test('does not hand a batch to the remaining transports', () async {
+        final first = _HoldingTransport();
+        final second = _HoldingTransport();
+        Faro().transports = [first, second];
+        await initFaro();
+        final hold = first.hold = Completer<void>();
+        Faro().pushEvent('before_opt_out');
+        expect(first.sent.last, contains('before_opt_out'));
+
+        first.hold = null;
+        optOutAndBackIn();
+        Faro().pushEvent('after_opt_in');
+        hold.complete();
+        await pumpEventQueue();
+
+        expect(second.sent.join(), contains('after_opt_in'));
+        expect(second.sent.join(), isNot(contains('before_opt_out')));
+      });
+
+      for (final ios in [true, false]) {
+        test('stops sending recovered crashes (iOS: $ios)', () async {
+          final reports = Completer<List<String>?>();
+          when(
+            () => nativeMethods.enableCrashReporter(any()),
+          ).thenAnswer((_) async {});
+          when(() => nativeMethods.purgeCrashReport()).thenAnswer((_) async {});
+          when(
+            () => nativeMethods.getCrashReport(),
+          ).thenAnswer((_) => reports.future);
+          when(
+            () => nativeMethods.getSessionRuntimeInfo(
+              claimSessionPersistence: any(named: 'claimSessionPersistence'),
+            ),
+          ).thenAnswer(
+            (_) async => {
+              'processIdentifier': 'com.example.app',
+              'ownsSessionPersistence': true,
+            },
+          );
+          final transport = _HoldingTransport();
+          final other = _HoldingTransport();
+          Faro()
+            ..iosPlatformResolver = (() => ios)
+            ..androidPlatformResolver = (() => !ios)
+            ..mobilePlatformResolver = (() => true)
+            ..transports = [transport, other];
+          await Faro().init(
+            optionsConfiguration: createConfig(
+              batching: false,
+              crashReporting: true,
+            ),
+          );
+          await pumpEventQueue();
+          final hold = transport.hold = Completer<void>();
+          reports.complete([
+            for (final name in ['first_crash', 'second_crash'])
+              jsonEncode({
+                'type': 'SIGABRT',
+                'value': name,
+                'reason': name,
+                'timestamp': ios
+                    ? '2026-08-14T12:03:00.000Z'
+                    : DateTime.utc(2026, 8, 14).millisecondsSinceEpoch,
+                'processName': 'com.example.app',
+              }),
+          ]);
+          await pumpEventQueue();
+          expect(transport.sent.last, contains('first_crash'));
+
+          transport.hold = null;
+          optOutAndBackIn();
+          hold.complete();
+          await pumpEventQueue();
+
+          expect(transport.sent.join(), isNot(contains('second_crash')));
+          expect(other.sent.join(), isNot(contains('_crash')));
+          if (ios) {
+            // Kept, it would be sent on the next launch.
+            verify(() => nativeMethods.purgeCrashReport()).called(1);
+          }
+        });
+      }
+    });
+
+    group('retrying a failed init', () {
+      late bool failInit;
+
+      setUp(() {
+        failInit = true;
+        // Read after the setting is applied, before init completes.
+        Faro().mobilePlatformResolver = () {
+          if (failInit) throw StateError('init failed');
+          return false;
+        };
+      });
+
+      test('keeps an opt-out made after the failure', () async {
+        Faro().enableDataCollection = true;
+        await expectLater(initFaro(), throwsStateError);
+
+        Faro().enableDataCollection = false;
+        failInit = false;
+        await initFaro();
+
+        expect(Faro().enableDataCollection, isFalse);
+        expect(await storedConsent(), isFalse);
+        expect(requests, isEmpty);
+      });
+
+      test('remembers that collection was off', () async {
+        Faro().enableDataCollection = false;
+        await expectLater(initFaro(), throwsStateError);
+        when(() => nativeMethods.getAppStart()).thenAnswer(
+          (_) async => <String, dynamic>{
+            'appStartDurationMillis': 1200,
+            'isUserVisibleColdStart': true,
+          },
+        );
+
+        Faro().enableDataCollection = true;
+        failInit = false;
+        await initFaro();
+        binding.firstFrame.complete();
+        await pumpEventQueue();
+
+        expect(sent('events', 'name'), ['session_start']);
+        expect(sent('measurements', 'type'), isEmpty);
+      });
     });
   });
 }
