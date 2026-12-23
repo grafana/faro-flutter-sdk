@@ -50,6 +50,7 @@ class BatchTransport {
   final List<BaseTransport> _transports;
   final DynamicDeviceStateProvider? _dynamicDeviceState;
   Timer? _flushTimer;
+  int _discardCount = 0;
 
   /// The dynamic values that were current when the items of the open payload
   /// were captured. Every item in the payload shares them.
@@ -109,9 +110,12 @@ class BatchTransport {
       return;
     }
     _addDynamicDeviceState(payloadJson, capture);
+    final discardCount = _discardCount;
 
     if (_transports.isNotEmpty) {
       for (final transport in List<BaseTransport>.of(_transports)) {
+        // Discarded while the previous transport was still sending.
+        if (discardCount != _discardCount) return;
         try {
           await transport.send(payloadJson);
         } catch (error) {
@@ -198,6 +202,13 @@ class BatchTransport {
         _payload.events.length +
         _payload.exceptions.length +
         _payload.traces.numberSpans();
+  }
+
+  /// Drops the open payload, and keeps a flush that is still running from
+  /// handing its payload to the remaining transports.
+  void discardUnsent() {
+    _discardCount++;
+    resetPayload();
   }
 
   void resetPayload() {

@@ -118,7 +118,7 @@ class Faro {
       FrameVisits.suspend();
       if (changed) {
         _userActionsService.endActiveUserAction();
-        _batchTransport?.resetPayload();
+        _batchTransport?.discardUnsent();
       }
       // Without an outbox yet, init discards the saved data when it makes one.
       final outbox = _outbox;
@@ -146,6 +146,7 @@ class Faro {
   /// telemetry, such as a recovered crash or the cold start, then predates
   /// consent and stays unsent even if collection is on again.
   bool _collectionWasOff = false;
+  bool get _recoveryNotAllowed => _collectionWasOff || !enableDataCollection;
   DateTime? _collectionEnabledAt;
   List<BaseTransport> get transports => _transports;
   DataCollectionPolicy? _dataCollectionPolicy;
@@ -262,11 +263,15 @@ class Faro {
     pod
         .resolve(httpUrlRedactionPolicyProvider)
         .configure(optionsConfiguration.sensitiveHttpQueryParameters);
-    final policy = await DataCollectionPolicyFactory().create();
+    // A retry after a failed init keeps the policy the app may have changed.
+    final policy =
+        _dataCollectionPolicy ?? await DataCollectionPolicyFactory().create();
     // Captured before later awaits, so a consent flow that re-enables
     // collection during init cannot release data saved before the opt-out.
-    _collectionWasOff = !policy.isEnabled || _dataCollectionBeforeInit == false;
     final choiceBeforeInit = _dataCollectionBeforeInit;
+    _dataCollectionBeforeInit = null;
+    _collectionWasOff =
+        _collectionWasOff || !policy.isEnabled || choiceBeforeInit == false;
     if (choiceBeforeInit != null) {
       unawaited(choiceBeforeInit ? policy.enable() : policy.disable());
     }
@@ -733,7 +738,9 @@ class Faro {
     unawaited(
       WidgetsBinding.instance.waitUntilFirstFrameRasterized.then((_) async {
         if (_collectionWasOff) return;
-        await _nativeIntegration.getAppStart();
+        await _nativeIntegration.getAppStart(
+          isAllowed: () => !_collectionWasOff,
+        );
       }),
     );
   }
@@ -1423,7 +1430,8 @@ class Faro {
         crashReports,
         recoveredSessions: recoveredSessions,
       );
-      if (accepted) {
+      // After an opt-out the report must not be sent by the next launch either.
+      if (accepted || _collectionWasOff) {
         await _nativeChannel?.purgeCrashReport();
       }
     } catch (error, stacktrace) {
@@ -1624,7 +1632,7 @@ class Faro {
       }
 
       try {
-        if (_dataCollectionPolicy?.isEnabled == false) {
+        if (_recoveryNotAllowed) {
           return false;
         }
         if (recoveredSession == null) {
@@ -1779,7 +1787,7 @@ class Faro {
     required bool nativeRetryAvailable,
     PersistedSessionRecord? recoveredSession,
   }) async {
-    if (_dataCollectionPolicy?.isEnabled == false) {
+    if (_recoveryNotAllowed) {
       return false;
     }
     // The live batch carries the new session metadata, so recovered crashes
@@ -1792,6 +1800,8 @@ class Faro {
     for (final transport in List<BaseTransport>.of(_transports)) {
       // ignore: deprecated_member_use_from_same_package
       if (transport is OfflineTransport) continue;
+      // The app may have opted out while the previous send was in flight.
+      if (_recoveryNotAllowed) return false;
       hasDirectTransport = true;
       try {
         if (transport is FaroTransport) {
