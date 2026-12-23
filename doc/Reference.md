@@ -2180,11 +2180,15 @@ and the headless engine that `firebase_messaging` starts for a push message.
 Each engine with offline storage on saves its own batches, whichever engine
 started first. One engine delivers at a time, so engines do not send the same
 batch twice, and it also delivers what the others saved. An engine with offline
-storage off still sends its own batches directly, and never removes saved
-batches before they expire. Use the same storage limits in every engine with
-offline storage on, since each one applies its own limits to the shared folder.
-Use the same `collectorHeaders` in all engines too, since a batch is sent with
-the headers of the engine that delivers it.
+storage off still sends its own batches directly, and never applies its own
+count or size limits to saved batches. Use the same storage limits in every
+engine with offline storage on, since each one applies its own limits to the
+shared folder.
+
+Use the same `collectorHeaders` in all engines too, also when offline storage is
+off. A batch is sent with the headers of the engine that delivers it, and a
+permanent rejection, such as a 401, removes it for every engine.
+
 Secondary isolates, and an Android engine whose runtime identity is
 unavailable, send directly.
 
