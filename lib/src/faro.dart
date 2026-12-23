@@ -26,6 +26,7 @@ import 'package:faro/src/navigation/frame_visits/frame_visits.dart';
 import 'package:faro/src/offline_transport/collector_outbox.dart';
 import 'package:faro/src/offline_transport/internet_connectivity_service.dart';
 import 'package:faro/src/offline_transport/offline_transport.dart';
+import 'package:faro/src/offline_transport/outbox_lease.dart';
 import 'package:faro/src/session/session_activity_kind.dart';
 import 'package:faro/src/session/session_id_provider.dart';
 import 'package:faro/src/session/session_manager.dart';
@@ -384,11 +385,12 @@ class Faro {
   ///
   /// With offline storage off, the outbox only drains a backlog left by an
   /// earlier launch that had it on. Web has no file system and sends directly.
-  /// Only the engine that owns the process state gets an outbox; other
-  /// engines, such as a headless one, send directly.
+  /// All root engines in a process share one outbox folder, so an engine that
+  /// a push message started cannot keep the UI engine from saving batches.
   CollectorOutbox? _createOutbox(FaroConfig options) {
     if (_platformInfoProvider.isWeb) return null;
-    if (!_ownsProcessState) return null;
+    if (!_canUseOutbox) return null;
+    final nativeChannel = _nativeChannel;
     final collector = _transports.whereType<FaroTransport>().firstOrNull;
     if (collector == null) return null;
     var storage = options.offlineStorage;
@@ -417,6 +419,9 @@ class Faro {
           config: storage,
           acceptsNewBatches: storage.enabled,
           processIdentifier: _sessionProcessIdentifier,
+          lease: _isMobilePlatform() && nativeChannel != null
+              ? NativeOutboxLease(nativeChannel)
+              : const UnsharedOutboxLease(),
           internetConnectivityService: connectivity,
           internetConnectionCheckerUrl: checkerUrl,
         );
@@ -1344,9 +1349,15 @@ class Faro {
 
   bool get _shouldAttemptCrashRecovery => _ownsProcessState;
 
-  /// Whether this engine owns the process-scoped state on disk: the session
-  /// record, crash recovery and the outbox. Other engines in the process must
-  /// not race the owner's files.
+  /// Whether this engine may use the outbox folder of its process. Secondary
+  /// isolates share the plugin of their root isolate, so they stay out. On
+  /// Android the folder is only safe to use once the process is known.
+  bool get _canUseOutbox =>
+      RootIsolateToken.instance != null &&
+      (!_isAndroidPlatform() || _sessionProcessIdentifier != null);
+
+  /// Whether this engine owns the process-scoped session record and crash
+  /// recovery. Other engines in the process must not race the owner's files.
   bool get _ownsProcessState {
     if (_isAndroidPlatform()) {
       // An unresolved runtime must not touch process state before the

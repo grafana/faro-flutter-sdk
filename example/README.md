@@ -252,6 +252,19 @@ cd android
 ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.grafana.faro_example.SecondaryEngineSessionTest
 ```
 
+## Offline storage with several engines
+
+`OfflineStorageEnginesTest` starts a headless engine and an Activity-backed
+engine in one process while the collector is down, like a push message that
+starts the app before the user opens it. It verifies that each engine with
+offline storage on saves its batches in either startup order, that every batch
+is delivered once, and that a remaining engine delivers what a destroyed engine
+saved.
+
+The test deletes the example app's `faro-outbox` directory before and after the
+run. Run it like the test above, with
+`class=com.grafana.faro_example.OfflineStorageEnginesTest`.
+
 ## WebView Tracing Feature
 
 The example app includes a `WebView Tracing` feature page. It opens an

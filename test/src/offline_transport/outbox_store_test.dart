@@ -74,13 +74,16 @@ void main() {
     int bytes = 100000,
     File? legacy,
     String destination = 'collector-a',
+    Duration maxAge = const Duration(days: 3),
+    bool drainOnly = false,
   }) {
     return OutboxStore(
       directory: Directory('${root.path}/outbox'),
       destination: destination,
       maxCount: count,
       maxBytes: bytes,
-      maxAge: const Duration(days: 3),
+      maxAge: maxAge,
+      drainOnly: drainOnly,
       legacyFile: legacy,
       clock: () => now,
     );
@@ -234,7 +237,7 @@ void main() {
       test('failed $stage preserves batches at the $limit cap', () async {
         final cache = store(
           count: limit == 'count' ? 1 : 1000,
-          bytes: limit == 'bytes' ? 100 : 100000,
+          bytes: limit == 'bytes' ? 130 : 100000,
         );
         final original = await cache.enqueue('{"id":1}');
         now = now.add(const Duration(seconds: 1));
@@ -291,9 +294,14 @@ void main() {
       }, failures);
     });
 
-    test('drops batches saved for another collector', () async {
+    test('leaves batches for another collector until they expire', () async {
       await store().enqueue('{"id":1}');
       final other = store(destination: 'collector-b');
+      expect(await other.pending(), isEmpty);
+      // An engine that uses that collector can still deliver the batch.
+      expect(await store().pending(), hasLength(1));
+
+      now = now.add(const Duration(days: 4));
       expect(await other.pending(), isEmpty);
       expect(
         root
@@ -301,6 +309,140 @@ void main() {
             .where((entity) => entity.path.endsWith('.batch.json')),
         isEmpty,
       );
+    });
+
+    test('refresh finds what another engine saved and removed', () async {
+      final first = store();
+      final second = store();
+      await first.enqueue('{"id":1}');
+      expect(await second.pending(), hasLength(1));
+      await first.enqueue('{"id":2}');
+      expect(await second.pending(), hasLength(1));
+
+      await second.refresh();
+      final entries = await second.pending();
+      expect(entries, hasLength(2));
+
+      await second.remove(entries.first);
+      await first.refresh();
+      expect(await first.pending(), hasLength(1));
+    });
+
+    test('refresh counts batches of all engines toward the limit', () async {
+      final first = store(count: 2);
+      final second = store(count: 2);
+      await second.pending();
+      await first.enqueue('{"id":1}');
+      await first.enqueue('{"id":2}');
+      await second.enqueue('{"id":3}');
+      await second.refresh();
+      expect(await second.pending(), hasLength(2));
+      expect(await store().pending(), hasLength(2));
+    });
+
+    test('batches another engine removed do not cause an eviction', () async {
+      const text = '0123456789';
+      final size = (await store().enqueue('{"id":1,"text":"$text"}'))!.bytes;
+      await store().clear();
+
+      for (final limits in [
+        (count: 2, bytes: 100000),
+        (count: 1000, bytes: size * 2),
+      ]) {
+        OutboxStore limited() =>
+            store(count: limits.count, bytes: limits.bytes);
+        final first = limited();
+        final second = limited();
+        await first.enqueue('{"id":1,"text":"$text"}');
+        now = now.add(const Duration(seconds: 1));
+        await first.enqueue('{"id":2,"text":"$text"}');
+        // The oldest batch stays, for example because it was unreadable.
+        await second.remove((await second.pending()).last);
+
+        now = now.add(const Duration(seconds: 1));
+        await first.enqueue('{"id":3,"text":"$text"}');
+        final left = [
+          for (final entry in await store().pending())
+            (await entry.readPayload())['id'],
+        ];
+        expect(left, [1, 3]);
+        await store().clear();
+      }
+    });
+
+    test('a drain-only store goes by the saved expiry alone', () async {
+      await store().enqueue('{"id":1}');
+      await store().enqueue('{"id":2,"text":"${'x' * 200}"}');
+      OutboxStore drainOnly() => store(
+        count: 1,
+        bytes: 1,
+        maxAge: const Duration(hours: 1),
+        drainOnly: true,
+      );
+      now = now.add(const Duration(days: 2));
+      expect(await drainOnly().pending(), hasLength(2));
+
+      now = now.add(const Duration(days: 2));
+      final later = drainOnly();
+      expect(await later.pending(), isEmpty);
+      expect(later.directory.listSync(), isEmpty);
+    });
+
+    test('batches of other collectors go by their saved expiry', () async {
+      await store(destination: 'collector-b').enqueue('{"id":1}');
+      final other = store(maxAge: const Duration(hours: 1));
+      now = now.add(const Duration(days: 2));
+      expect(await other.pending(), isEmpty);
+      expect(await store(destination: 'collector-b').pending(), hasLength(1));
+    });
+
+    test('a batch without a saved expiry uses the own maximum age', () async {
+      final entry = await store().enqueue('{"id":1}');
+      final record =
+          jsonDecode(await entry!.file.readAsString()) as Map<String, dynamic>
+            ..remove('expires');
+      await entry.file.writeAsString(jsonEncode(record));
+      now = now.add(const Duration(days: 2));
+      expect(await store(drainOnly: true).pending(), hasLength(1));
+      now = now.add(const Duration(days: 2));
+      expect(await store(drainOnly: true).pending(), isEmpty);
+    });
+
+    test('removes stale retry files of other collectors', () async {
+      final other = store(destination: 'collector-b');
+      await other.writeRetryState(now, 1);
+      final file = File('${other.directory.path}/retry-collector-b.json');
+      await store().pending();
+      expect(file.existsSync(), isTrue);
+      await file.setLastModified(
+        DateTime.now().subtract(const Duration(days: 2)),
+      );
+      await store().pending();
+      expect(file.existsSync(), isFalse);
+    });
+
+    test('a write in progress survives another engine starting', () async {
+      final cache = store();
+      await cache.pending();
+      final writing = File('${cache.directory.path}/new.batch.json.tmp');
+      await writing.writeAsString('partial');
+      final abandoned = File('${cache.directory.path}/old.batch.json.tmp');
+      await abandoned.writeAsString('partial');
+      await abandoned.setLastModified(
+        DateTime.now().subtract(const Duration(hours: 1)),
+      );
+      await store().pending();
+      expect(writing.existsSync(), isTrue);
+      expect(abandoned.existsSync(), isFalse);
+    });
+
+    test('collectors keep separate retry deadlines', () async {
+      final other = store(destination: 'collector-b');
+      final deadline = now.add(const Duration(minutes: 5));
+      await store().writeRetryState(deadline, 3);
+      await other.writeRetryState(deadline, 1);
+      await other.writeRetryState(null, 0);
+      expect((await store().readRetryState()).failures, 3);
     });
 
     test('ignores a retry deadline saved for another collector', () async {
@@ -329,9 +471,13 @@ void main() {
       final failures = _FailingDeletes();
       await IOOverrides.runWithIOOverrides(() async {
         final cache = store(count: 1, legacy: legacy);
-        await expectLater(cache.pending(), throwsA(isA<FileSystemException>()));
+        await expectLater(
+          cache.importLegacy(),
+          throwsA(isA<FileSystemException>()),
+        );
         expect(legacy.existsSync(), isTrue);
         failures.blocked = false;
+        await cache.importLegacy();
         final pending = await cache.pending();
         expect(await pending.single.readPayload(), {'id': 2});
         expect(legacy.existsSync(), isFalse);
@@ -398,6 +544,7 @@ void main() {
         ).writeAsString(
           jsonEncode({'version': 1, 'destination': 'collector-a', ...record}),
         );
+        await cache.importLegacy();
         expect(await cache.pending(), hasLength(1));
         expect(legacy.existsSync(), isFalse);
       },
@@ -516,7 +663,9 @@ void main() {
           'payload': original,
         });
         await legacy.writeAsString('bad-json\n$line\n');
-        final entries = await store(legacy: legacy).pending();
+        final cache = store(legacy: legacy);
+        await cache.importLegacy();
+        final entries = await cache.pending();
         expect(entries, hasLength(1));
         expect(await entries.single.readPayload(), original);
         expect(legacy.existsSync(), isFalse);
