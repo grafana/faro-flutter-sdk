@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-23
+
 ### Added
 
 - **Count slow and frozen Flutter frames by screen** on Android and iOS.
@@ -35,9 +37,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   batches. After a background push handler did so, the UI lost its telemetry
   while offline until the process ended. Now every engine with offline storage
   on saves its batches. See the Reference docs for details.
-
-- **Experimental frame counts** now skip intervals with conflicting screen,
-  session, SDK or platform details instead of sending misleading reports.
 
 - **Tap events now describe the widget the user tapped.** Before, a tap could
   be reported with the `element_description` and `element_type` of a widget on
