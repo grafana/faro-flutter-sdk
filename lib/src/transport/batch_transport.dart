@@ -6,6 +6,7 @@ import 'dart:developer';
 import 'package:dartypod/dartypod.dart';
 import 'package:faro/src/configurations/batch_config.dart';
 import 'package:faro/src/device_info/dynamic_device_state_provider.dart';
+import 'package:faro/src/faro.dart';
 import 'package:faro/src/models/models.dart';
 import 'package:faro/src/models/span_record.dart';
 import 'package:faro/src/transport/faro_base_transport.dart';
@@ -109,9 +110,12 @@ class BatchTransport {
       return;
     }
     _addDynamicDeviceState(payloadJson, capture);
+    final optOutCount = Faro().optOutCount;
 
     if (_transports.isNotEmpty) {
       for (final transport in List<BaseTransport>.of(_transports)) {
+        // The app opted out while the previous transport was still sending.
+        if (optOutCount != Faro().optOutCount) return;
         try {
           await transport.send(payloadJson);
         } catch (error) {
