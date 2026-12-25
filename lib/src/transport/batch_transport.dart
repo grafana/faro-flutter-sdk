@@ -6,6 +6,7 @@ import 'dart:developer';
 import 'package:dartypod/dartypod.dart';
 import 'package:faro/src/configurations/batch_config.dart';
 import 'package:faro/src/device_info/dynamic_device_state_provider.dart';
+import 'package:faro/src/faro.dart';
 import 'package:faro/src/models/models.dart';
 import 'package:faro/src/models/span_record.dart';
 import 'package:faro/src/transport/faro_base_transport.dart';
@@ -50,7 +51,6 @@ class BatchTransport {
   final List<BaseTransport> _transports;
   final DynamicDeviceStateProvider? _dynamicDeviceState;
   Timer? _flushTimer;
-  int _discardCount = 0;
 
   /// The dynamic values that were current when the items of the open payload
   /// were captured. Every item in the payload shares them.
@@ -110,12 +110,12 @@ class BatchTransport {
       return;
     }
     _addDynamicDeviceState(payloadJson, capture);
-    final discardCount = _discardCount;
+    final optOutCount = Faro().optOutCount;
 
     if (_transports.isNotEmpty) {
       for (final transport in List<BaseTransport>.of(_transports)) {
-        // Discarded while the previous transport was still sending.
-        if (discardCount != _discardCount) return;
+        // The app opted out while the previous transport was still sending.
+        if (optOutCount != Faro().optOutCount) return;
         try {
           await transport.send(payloadJson);
         } catch (error) {
@@ -202,13 +202,6 @@ class BatchTransport {
         _payload.events.length +
         _payload.exceptions.length +
         _payload.traces.numberSpans();
-  }
-
-  /// Drops the open payload, and keeps a flush that is still running from
-  /// handing its payload to the remaining transports.
-  void discardUnsent() {
-    _discardCount++;
-    resetPayload();
   }
 
   void resetPayload() {

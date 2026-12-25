@@ -55,8 +55,5 @@ class NoOpBatchTransport implements BatchTransport {
   int payloadSize() => 0;
 
   @override
-  void discardUnsent() {}
-
-  @override
   void resetPayload() {}
 }
