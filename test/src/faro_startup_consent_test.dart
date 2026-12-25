@@ -4,9 +4,11 @@ import 'dart:convert';
 import 'package:dartastic_opentelemetry/dartastic_opentelemetry.dart' as otel;
 import 'package:faro/src/configurations/batch_config.dart';
 import 'package:faro/src/configurations/faro_config.dart';
+import 'package:faro/src/configurations/sampling.dart';
 import 'package:faro/src/core/pod.dart';
 import 'package:faro/src/faro.dart';
 import 'package:faro/src/native_platform_interaction/faro_native_methods.dart';
+import 'package:faro/src/session/session_sampling_provider.dart';
 import 'package:faro/src/tracing/faro_exporter.dart';
 import 'package:faro/src/tracing/faro_user_action_span_processor.dart';
 import 'package:faro/src/transport/batch_transport.dart';
@@ -56,6 +58,8 @@ void main() {
       binding.firstFrame = Completer<void>();
       await Faro.resetForTesting();
       BatchTransportFactory().reset();
+      // The sampling decision is cached for the whole process.
+      SessionSamplingProviderFactory().reset();
       SharedPreferences.setMockInitialValues({});
       PackageInfo.setMockInitialValues(
         appName: 'TestApp',
@@ -79,8 +83,10 @@ void main() {
     FaroConfig createConfig({
       required bool batching,
       bool crashReporting = false,
+      Sampling? sampling,
     }) => FaroConfig(
       enableCrashReporting: crashReporting,
+      sampling: sampling,
       persistSession: !crashReporting,
       appName: 'TestApp',
       appVersion: '1.0.0',
@@ -401,6 +407,34 @@ void main() {
         await pumpEventQueue();
 
         expect(second.sent.join(), contains('after_opt_in'));
+        expect(second.sent.join(), isNot(contains('before_opt_out')));
+      });
+
+      test('stops a batch of a transport that was replaced', () async {
+        final first = _HoldingTransport();
+        final second = _HoldingTransport();
+        var rate = 1.0;
+        Faro().transports = [first, second];
+        await Faro().init(
+          optionsConfiguration: createConfig(
+            batching: false,
+            sampling: SamplingFunction((_) => rate),
+          ),
+        );
+        await pumpEventQueue();
+        final hold = first.hold = Completer<void>();
+        Faro().pushEvent('before_opt_out');
+        expect(first.sent.last, contains('before_opt_out'));
+
+        // The new session is not sampled, so it gets another batch transport.
+        first.hold = null;
+        rate = 0;
+        await Faro().resetSession();
+        expect(Faro().isSampled, isFalse);
+        optOutAndBackIn();
+        hold.complete();
+        await pumpEventQueue();
+
         expect(second.sent.join(), isNot(contains('before_opt_out')));
       });
 

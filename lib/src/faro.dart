@@ -114,11 +114,12 @@ class Faro {
       unawaited(_replayOutbox());
     } else {
       _collectionWasOff = true;
+      _optOutCount++;
       policy.disable();
       FrameVisits.suspend();
       if (changed) {
         _userActionsService.endActiveUserAction();
-        _batchTransport?.discardUnsent();
+        _batchTransport?.resetPayload();
       }
       // Without an outbox yet, init discards the saved data when it makes one.
       final outbox = _outbox;
@@ -130,6 +131,12 @@ class Faro {
   /// if it never was.
   @internal
   DateTime? get collectionEnabledAt => _collectionEnabledAt;
+
+  /// How often collection was turned off after [init] loaded the setting. A
+  /// send that is still running compares it to notice an opt-out, even when
+  /// collection is on again.
+  @internal
+  int get optOutCount => _optOutCount;
 
   FaroConfig? config;
   List<BaseTransport> _transports = [];
@@ -148,6 +155,7 @@ class Faro {
   bool _collectionWasOff = false;
   bool get _recoveryNotAllowed => _collectionWasOff || !enableDataCollection;
   DateTime? _collectionEnabledAt;
+  int _optOutCount = 0;
   List<BaseTransport> get transports => _transports;
   DataCollectionPolicy? _dataCollectionPolicy;
   UserManager? _userManager;
