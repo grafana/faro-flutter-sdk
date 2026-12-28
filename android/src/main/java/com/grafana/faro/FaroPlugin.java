@@ -468,13 +468,13 @@ public class FaroPlugin implements FlutterPlugin, MethodCallHandler, ActivityAwa
             deviceStateChannel.setStreamHandler(null);
             deviceStateChannel = null;
         }
-        deviceStateSink = null;
-        DynamicDeviceState.stopListening(this);
         stopAppLifecycleListener();
         if (appLifecycleChannel != null) {
             appLifecycleChannel.setStreamHandler(null);
             appLifecycleChannel = null;
         }
+        deviceStateSink = null;
+        DynamicDeviceState.stopListening(this);
         releaseSessionPersistenceOwnership();
     }
 

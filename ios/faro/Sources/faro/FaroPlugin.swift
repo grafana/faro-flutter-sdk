@@ -8,8 +8,6 @@ public class FaroPlugin: NSObject, FlutterPlugin {
   private static let sessionPersistenceOwnerLock = NSLock()
   private static var sessionPersistenceOwnerClaimed = false
   private var ownsSessionPersistence = false
-  private let appLifecycleTracker: AppLifecycleTracker
-  let appLifecycleStreamHandler: AppLifecycleStreamHandler
   private var crashReportingIntegration: CrashReportingIntegration?
   private let crashReportQueue = DispatchQueue(
     label: "com.grafana.faro.crash-report",
@@ -20,6 +18,8 @@ public class FaroPlugin: NSObject, FlutterPlugin {
     label: "com.grafana.faro.process-vitals",
     qos: .utility
   )
+  private let appLifecycleTracker: AppLifecycleTracker
+  let appLifecycleStreamHandler: AppLifecycleStreamHandler
 
   public override convenience init() {
     self.init(appLifecycleTracker: .shared)

@@ -51,8 +51,7 @@ A `background` sends the open batch at once, to every transport at the same
 time, so telemetry recorded just before the app is suspended or killed doesn't
 wait for the next batch interval. A batch counts as sent once the collector has
 answered. With offline storage on, it counts as sent once it is saved, and it is
-delivered from storage. Only the engine that keeps the session across launches
-uses offline storage; any other engine sends directly.
+delivered from storage.
 
 Android sends the batches without asking for extra time.
 
