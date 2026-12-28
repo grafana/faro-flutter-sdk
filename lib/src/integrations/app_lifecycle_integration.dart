@@ -56,9 +56,10 @@ enum AppLifecyclePlatform {
 ///
 /// Every engine in the process listens, because each has its own session and
 /// batch. The native side picks one of them to send the event for each change:
-/// the engine whose UI opened last, or the one that has listened the longest
-/// when none has a UI. A headless engine doesn't refresh its session on
-/// `foreground`: the user returned to the app, not to it.
+/// the engine whose UI opened last, preferring one that is still open, or the
+/// one that has listened the longest when none has had a UI. A headless engine
+/// doesn't refresh its session on `foreground`: the user returned to the app,
+/// not to it.
 class AppLifecycleIntegration
     with WidgetsBindingObserver
     implements Disposable {
@@ -66,14 +67,14 @@ class AppLifecycleIntegration
   ///
   /// [reportBackgroundFlush] tells iOS that every batch sent up to the
   /// `background` record observed at the given time has been handed off.
-  /// [reportView] tells iOS that this engine shows a view.
+  /// [reportView] tells iOS whether this engine shows a view.
   AppLifecycleIntegration({
     required TelemetryRouter telemetryRouter,
     required SessionManager sessionManager,
     BatchTransportResolver? transportResolver,
     Stream<Object?> Function()? openStream,
     Future<void> Function(int timestampMillis)? reportBackgroundFlush,
-    Future<void> Function()? reportView,
+    Future<void> Function({required bool showsView})? reportView,
   }) : _telemetryRouter = telemetryRouter,
        _sessionManager = sessionManager,
        _transportResolver = transportResolver ?? (() => null),
@@ -86,7 +87,9 @@ class AppLifecycleIntegration
              timestampMillis: timestampMillis,
            )),
        _reportView =
-           reportView ?? (() => FaroNativeMethods().engineShowsView());
+           reportView ??
+           (({required showsView}) =>
+               FaroNativeMethods().engineShowsView(showsView: showsView));
 
   /// The event channel the native side streams lifecycle states on.
   static const channelName = 'faro/app_lifecycle';
@@ -105,7 +108,7 @@ class AppLifecycleIntegration
   final BatchTransportResolver _transportResolver;
   final Stream<Object?> Function() _openStream;
   final Future<void> Function(int timestampMillis) _reportBackgroundFlush;
-  final Future<void> Function() _reportView;
+  final Future<void> Function({required bool showsView}) _reportView;
   StreamSubscription<Object?>? _subscription;
   AppLifecyclePlatform? _platform;
   String? _lastState;
@@ -141,7 +144,8 @@ class AppLifecycleIntegration
   void didChangeAppLifecycleState(AppLifecycleState state) =>
       _reportViewIn(state);
 
-  /// Reports a view that appeared in this engine, if [state] says so.
+  /// Reports a view that appeared in this engine or is gone, if [state] says
+  /// so.
   ///
   /// On iOS only a Flutter view controller sends an engine its lifecycle
   /// states, so a headless engine never gets one, and `detached` means the
@@ -153,15 +157,12 @@ class AppLifecycleIntegration
       return;
     }
     _showsView = showsView;
-    if (!showsView) {
-      return;
-    }
-    if (_returnAwaitsView) {
+    if (showsView && _returnAwaitsView) {
       _returnAwaitsView = false;
       _refreshSession();
     }
     unawaited(
-      _reportView().catchError((Object error) {
+      _reportView(showsView: showsView).catchError((Object error) {
         log('Faro: reporting the view failed (${error.runtimeType}).');
       }),
     );

@@ -54,8 +54,8 @@ import io.flutter.Log;
  * unhandled configuration change, does not get the records already delivered.
  *
  * <p>Every listener gets each change, because each engine has its own session and
- * batch. One of them is told to send the event: the one whose UI opened last, or the
- * first one when none has a UI.
+ * batch. One of them is told to send the event: the one whose UI opened last, preferring
+ * a UI that is still open, or the first one when none has had a UI.
  */
 final class AppLifecycleTracker implements Application.ActivityLifecycleCallbacks {
     private static final String TAG = "FaroAppLifecycle";
@@ -87,6 +87,11 @@ final class AppLifecycleTracker implements Application.ActivityLifecycleCallback
          */
         default int uiOrder() {
             return 0;
+        }
+
+        /** Whether that UI is still open, visible or not. */
+        default boolean isUiOpen() {
+            return false;
         }
     }
 
@@ -269,11 +274,17 @@ final class AppLifecycleTracker implements Application.ActivityLifecycleCallback
         }
     }
 
-    /** The one of [receivers] whose UI opened last, or the first when none has one. */
+    /**
+     * The one of [receivers] whose UI opened last, preferring one that is still open, or
+     * the first when none has had one.
+     */
     private static @NonNull Listener eventSender(@NonNull List<Listener> receivers) {
         Listener sender = receivers.get(0);
         for (Listener listener : receivers) {
-            if (listener.uiOrder() > sender.uiOrder()) {
+            boolean preferred = listener.isUiOpen() == sender.isUiOpen()
+                    ? listener.uiOrder() > sender.uiOrder()
+                    : listener.isUiOpen();
+            if (preferred) {
                 sender = listener;
             }
         }

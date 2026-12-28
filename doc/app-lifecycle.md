@@ -82,8 +82,10 @@ batch:
   leaves the task to end when iOS runs out of time.
 - Each one that has a UI refreshes its session when the user returns. An engine
   without a UI doesn't, because the user returned to the app and not to it.
-- Only one sends the event for each change: the one whose UI opened last, or the
-  first that started Faro when none has a UI.
+- Only one sends the event for each change: the one whose UI opened last. A UI
+  that is still open goes before one that has closed. When no engine has had a
+  UI, the first that started Faro sends it. If two UIs stay open, as in two
+  tabs, the one opened last sends it even after the user goes back to the other.
 
 So when a push handler starts Faro and the user then opens the app, the changes
 go to the session the user is in once that engine has started Faro. The changes

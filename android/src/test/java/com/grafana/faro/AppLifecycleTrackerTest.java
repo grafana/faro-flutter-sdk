@@ -169,6 +169,7 @@ public class AppLifecycleTrackerTest {
     private static final class Engine implements AppLifecycleTracker.Listener {
         final List<Map<String, Object>> records = new ArrayList<>();
         int uiOrder = 0;
+        boolean isUiOpen = false;
 
         @Override
         public void onState(Map<String, Object> record) {
@@ -178,6 +179,11 @@ public class AppLifecycleTrackerTest {
         @Override
         public int uiOrder() {
             return uiOrder;
+        }
+
+        @Override
+        public boolean isUiOpen() {
+            return isUiOpen;
         }
 
         List<Object> sends() {
@@ -292,6 +298,38 @@ public class AppLifecycleTrackerTest {
             assertEquals(List.of(orders[2] == 0), engines.get(0).sends());
             assertEquals(List.of(orders[2] == 1), engines.get(1).sends());
         }
+    }
+
+    @Test
+    public void anEngineWhoseUiIsGoneLeavesTheEventToOneWhoseUiIsOpen() {
+        AppLifecycleTracker tracker = tracker();
+        tracker.start(null, true);
+        Engine headless = new Engine();
+        Engine first = new Engine();
+        Engine second = new Engine();
+        first.uiOrder = 1;
+        second.uiOrder = 2;
+        first.isUiOpen = true;
+        second.isUiOpen = true;
+        TestActivity activity = new TestActivity();
+        for (Engine engine : List.of(headless, first, second)) {
+            tracker.addListener(engine);
+        }
+
+        tracker.onActivityStarted(activity);
+        second.isUiOpen = false;
+        tracker.onActivityStopped(activity);
+        // With none open, the one opened last sends it.
+        first.isUiOpen = false;
+        tracker.onActivityStarted(activity);
+        // Opened again.
+        first.uiOrder = 3;
+        first.isUiOpen = true;
+        tracker.onActivityStopped(activity);
+
+        assertEquals(List.of(false, false, false, false), headless.sends());
+        assertEquals(List.of(false, true, false, true), first.sends());
+        assertEquals(List.of(true, false, true, false), second.sends());
     }
 
     @Test

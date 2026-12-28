@@ -185,7 +185,9 @@ public class FaroPlugin: NSObject, FlutterPlugin {
                 }
                 result(nil)
             case "engineShowsView":
-                appLifecycleStreamHandler.engineShowsView()
+                if let showsView = call.arguments as? Bool {
+                    appLifecycleStreamHandler.engineShowsView(showsView)
+                }
                 result(nil)
             default:
                 result(FlutterMethodNotImplemented);

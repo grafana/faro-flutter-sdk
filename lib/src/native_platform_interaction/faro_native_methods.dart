@@ -88,9 +88,9 @@ class FaroNativeMethods {
     );
   }
 
-  /// Tells iOS that this engine shows a Flutter view, so it is preferred over
-  /// a headless one for sending the app lifecycle events.
-  Future<void> engineShowsView() {
-    return FaroSdkPlatform.instance.engineShowsView();
+  /// Tells iOS whether this engine shows a Flutter view. One that does is
+  /// preferred over the others for sending the app lifecycle events.
+  Future<void> engineShowsView({required bool showsView}) {
+    return FaroSdkPlatform.instance.engineShowsView(showsView: showsView);
   }
 }

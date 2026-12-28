@@ -252,6 +252,11 @@ public class FaroPlugin implements FlutterPlugin, MethodCallHandler, ActivityAwa
                                     public int uiOrder() {
                                         return engineRoleTracker.getUiOrder();
                                     }
+
+                                    @Override
+                                    public boolean isUiOpen() {
+                                        return engineRoleTracker.isAttachedToActivity();
+                                    }
                                 };
                         appLifecycleListener = listener;
                         // The states recorded before Dart listened, starting
@@ -405,6 +410,7 @@ public class FaroPlugin implements FlutterPlugin, MethodCallHandler, ActivityAwa
     @Override
     public void onDetachedFromActivity() {
         Log.d(TAG, "detached from Activity");
+        engineRoleTracker.onActivityDetached();
         
         // Stop ANR tracking if running
         if (isAnrTrackerRunning && anrTracker != null) {
@@ -769,9 +775,20 @@ public class FaroPlugin implements FlutterPlugin, MethodCallHandler, ActivityAwa
         private static int lastUiOrder = 0;
 
         private int uiOrder = 0;
+        private boolean attachedToActivity = false;
 
         void onActivityAttached() {
             uiOrder = ++lastUiOrder;
+            attachedToActivity = true;
+        }
+
+        /** Not called for a configuration change, which attaches a new Activity right after. */
+        void onActivityDetached() {
+            attachedToActivity = false;
+        }
+
+        boolean isAttachedToActivity() {
+            return attachedToActivity;
         }
 
         /** When this engine last attached, counted in the process, or 0 if never. */

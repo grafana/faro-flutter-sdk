@@ -22,7 +22,8 @@ import UIKit
 ///
 /// Every listener gets each change, because each engine has its own session
 /// and batch. One of them is told to send the event: the one whose view
-/// appeared last, or the first one when none shows a view.
+/// appeared last, preferring a view that is still there, or the first one when
+/// none has had a view.
 ///
 /// A `background` holds a background task, so iOS doesn't suspend the app
 /// before Dart has sent its batches. The task is begun as soon as the state is
@@ -135,9 +136,22 @@ final class AppLifecycleTracker {
   private struct Attached {
     let id: UUID
     let listener: Listener
-    /// When the engine's view last appeared, as a number that grows with each
-    /// one in the process, or 0 for a headless engine.
-    var viewOrder: Int
+    var view: EngineView
+  }
+
+  /// What is known about an engine's view.
+  struct EngineView {
+    /// When it last appeared, as a number that grows with each one in the
+    /// process, or 0 for a headless engine.
+    var order = 0
+    /// Whether it is still there, on screen or not.
+    var isOpen = false
+
+    /// Whether this view's engine sends the event rather than the one of
+    /// `other`.
+    func isPreferred(to other: EngineView) -> Bool {
+      isOpen == other.isOpen ? order > other.order : isOpen
+    }
   }
 
   /// A record just made, with whom it goes to.
@@ -220,15 +234,15 @@ final class AppLifecycleTracker {
 
   /// Adds `listener` and returns the records nobody has received yet, oldest
   /// first. The caller sends them before any change delivered to the listener.
-  /// `viewOrder` is what `viewAppeared(for:)` gave the listener's engine, if it
-  /// shows a view.
+  /// `view` is what `viewAppeared(for:)` or `viewClosed(_:for:)` last gave the
+  /// listener's engine, if it has had one.
   func addListener(
-    viewOrder: Int = 0,
+    view: EngineView = EngineView(),
     _ listener: @escaping Listener
   ) -> (UUID, [Record]) {
     locked {
       let id = UUID()
-      listeners.append(Attached(id: id, listener: listener, viewOrder: viewOrder))
+      listeners.append(Attached(id: id, listener: listener, view: view))
       waitedForListenerInVain = false
       defer { pending = [] }
       return (id, pending)
@@ -240,14 +254,30 @@ final class AppLifecycleTracker {
   }
 
   /// Records that a view appeared in the engine of the listener `id`, or in
-  /// one that doesn't listen yet, and returns its order.
-  func viewAppeared(for id: UUID?) -> Int {
+  /// one that doesn't listen yet, and returns it.
+  func viewAppeared(for id: UUID?) -> EngineView {
     locked {
       lastViewOrder += 1
-      if let index = listeners.firstIndex(where: { $0.id == id }) {
-        listeners[index].viewOrder = lastViewOrder
-      }
-      return lastViewOrder
+      let view = EngineView(order: lastViewOrder, isOpen: true)
+      setView(view, for: id)
+      return view
+    }
+  }
+
+  /// Records that `view`, in the engine of the listener `id`, is gone, and
+  /// returns it closed.
+  func viewClosed(_ view: EngineView, for id: UUID?) -> EngineView {
+    locked {
+      let closed = EngineView(order: view.order, isOpen: false)
+      setView(closed, for: id)
+      return closed
+    }
+  }
+
+  /// Call with `lock` held.
+  private func setView(_ view: EngineView, for id: UUID?) {
+    if let index = listeners.firstIndex(where: { $0.id == id }) {
+      listeners[index].view = view
     }
   }
 
@@ -418,7 +448,7 @@ final class AppLifecycleTracker {
   private func notify(_ entry: Record) {
     let current = locked { listeners }
     guard var sender = current.first else { return }
-    for attached in current where attached.viewOrder > sender.viewOrder {
+    for attached in current where attached.view.isPreferred(to: sender.view) {
       sender = attached
     }
     for attached in current {
@@ -465,7 +495,7 @@ final class AppLifecycleTracker {
 final class AppLifecycleStreamHandler: NSObject, FlutterStreamHandler {
   private let tracker: AppLifecycleTracker
   private var listenerId: UUID?
-  private var viewOrder = 0
+  private var view = AppLifecycleTracker.EngineView()
 
   init(tracker: AppLifecycleTracker = .shared) {
     self.tracker = tracker
@@ -479,7 +509,7 @@ final class AppLifecycleStreamHandler: NSObject, FlutterStreamHandler {
     // Set before any change reaches `send`: a change from another thread is
     // queued behind this call on the main thread.
     var subscriptionId: UUID?
-    let (id, records) = tracker.addListener(viewOrder: viewOrder) { [weak self] record in
+    let (id, records) = tracker.addListener(view: view) { [weak self] record in
       let send = {
         // Drop a change queued for a cancelled listener, even after a new
         // listener has taken its place.
@@ -499,10 +529,12 @@ final class AppLifecycleStreamHandler: NSObject, FlutterStreamHandler {
     return nil
   }
 
-  /// Marks this handler's engine as one that shows a view, now and each time
+  /// Records whether this handler's engine shows a view, now and for each time
   /// Dart listens again. Call it on the main thread.
-  func engineShowsView() {
-    viewOrder = tracker.viewAppeared(for: listenerId)
+  func engineShowsView(_ showsView: Bool) {
+    view = showsView
+      ? tracker.viewAppeared(for: listenerId)
+      : tracker.viewClosed(view, for: listenerId)
   }
 
   private func stop() {

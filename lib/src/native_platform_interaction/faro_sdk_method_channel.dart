@@ -117,7 +117,7 @@ class MethodChannelFaroSdk extends FaroSdkPlatform {
   }
 
   @override
-  Future<void> engineShowsView() {
-    return methodChannel.invokeMethod<void>('engineShowsView');
+  Future<void> engineShowsView({required bool showsView}) {
+    return methodChannel.invokeMethod<void>('engineShowsView', showsView);
   }
 }

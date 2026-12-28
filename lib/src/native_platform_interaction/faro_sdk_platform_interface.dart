@@ -100,7 +100,7 @@ abstract class FaroSdkPlatform extends PlatformInterface {
     );
   }
 
-  Future<void> engineShowsView() {
+  Future<void> engineShowsView({required bool showsView}) {
     throw UnimplementedError('engineShowsView() has not been implemented');
   }
 }

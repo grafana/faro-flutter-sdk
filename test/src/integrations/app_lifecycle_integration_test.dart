@@ -306,7 +306,7 @@ void main() {
         openStream: () => native.stream,
         reportBackgroundFlush: (timestampMillis) async =>
             reports.add(timestampMillis),
-        reportView: () async {},
+        reportView: ({required showsView}) async {},
       )..start(AppLifecyclePlatform.ios);
       addTearDown(quiet.dispose);
       showView();
@@ -360,24 +360,26 @@ void main() {
       },
     );
 
-    group('tells iOS that this engine shows a view', () {
-      late int reports;
+    group('tells iOS whether this engine shows a view', () {
+      late List<bool> reports;
 
       AppLifecycleIntegration start(
         AppLifecyclePlatform platform, {
-        Future<void> Function()? reportView,
+        Future<void> Function({required bool showsView})? reportView,
       }) {
         final started = AppLifecycleIntegration(
           telemetryRouter: router,
           sessionManager: sessionManager,
           openStream: () => native.stream,
-          reportView: reportView ?? () async => reports++,
+          reportView:
+              reportView ??
+              ({required showsView}) async => reports.add(showsView),
         )..start(platform);
         addTearDown(started.dispose);
         return started;
       }
 
-      setUp(() => reports = 0);
+      setUp(() => reports = []);
 
       void view(AppLifecycleState state) => TestWidgetsFlutterBinding.instance
           .handleAppLifecycleStateChanged(state);
@@ -385,39 +387,42 @@ void main() {
       test('at start when the view is already there', () {
         view(AppLifecycleState.resumed);
         start(AppLifecyclePlatform.ios);
-        expect(reports, 1);
+        expect(reports, [true]);
       });
 
       test('once, when the view appears later', () {
         start(AppLifecyclePlatform.ios);
-        expect(reports, 0);
+        expect(reports, isEmpty);
         view(AppLifecycleState.detached);
-        expect(reports, 0);
+        expect(reports, isEmpty);
         view(AppLifecycleState.inactive);
         view(AppLifecycleState.resumed);
-        expect(reports, 1);
+        expect(reports, [true]);
       });
 
-      test('again, when a new view appears after the last one is gone', () {
+      test('when the view is gone, and when a new one appears', () {
         start(AppLifecyclePlatform.ios);
         view(AppLifecycleState.resumed);
+        view(AppLifecycleState.paused);
+        expect(reports, [true]);
         view(AppLifecycleState.detached);
-        expect(reports, 1);
+        expect(reports, [true, false]);
         view(AppLifecycleState.resumed);
-        expect(reports, 2);
+        expect(reports, [true, false, true]);
       });
 
       test('not after dispose', () {
         start(AppLifecyclePlatform.ios).dispose();
         view(AppLifecycleState.resumed);
-        expect(reports, 0);
+        expect(reports, isEmpty);
       });
 
       test('without throwing when the report fails', () async {
         view(AppLifecycleState.resumed);
         start(
           AppLifecyclePlatform.ios,
-          reportView: () async => throw PlatformException(code: 'NATIVE'),
+          reportView: ({required showsView}) async =>
+              throw PlatformException(code: 'NATIVE'),
         );
         await pumpEventQueue();
       });
@@ -425,7 +430,7 @@ void main() {
       test('not on Android, which knows from the activity', () {
         view(AppLifecycleState.resumed);
         start(AppLifecyclePlatform.android);
-        expect(reports, 0);
+        expect(reports, isEmpty);
       });
     });
 

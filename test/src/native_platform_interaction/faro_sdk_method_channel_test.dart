@@ -125,9 +125,14 @@ void main() {
       expect(calls.single.arguments, {'timestampMillis': 1765790000000});
     });
 
-    test('says that the engine shows a view', () async {
-      await platform.engineShowsView();
-      expect(calls.single.method, 'engineShowsView');
+    test('says whether the engine shows a view', () async {
+      await platform.engineShowsView(showsView: true);
+      await platform.engineShowsView(showsView: false);
+      expect(calls.map((call) => call.method), [
+        'engineShowsView',
+        'engineShowsView',
+      ]);
+      expect(calls.map((call) => call.arguments), [true, false]);
     });
   });
 }

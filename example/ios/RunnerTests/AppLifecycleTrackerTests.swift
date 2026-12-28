@@ -824,19 +824,48 @@ struct AppLifecycleTrackerTests {
     tracker.start()
     var first: [AppLifecycleTracker.Record] = []
     var second: [AppLifecycleTracker.Record] = []
-    _ = tracker.addListener(viewOrder: orders[0]) { first.append($0) }
-    _ = tracker.addListener(viewOrder: orders[1]) { second.append($0) }
+    _ = tracker.addListener(view: .init(order: orders[0], isOpen: orders[0] > 0)) { first.append($0) }
+    _ = tracker.addListener(view: .init(order: orders[1], isOpen: orders[1] > 0)) { second.append($0) }
     center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
     #expect(sends(first) == [orders[2] == 0])
     #expect(sends(second) == [orders[2] == 1])
   }
 
-  @Test("the plugin marks its engine as showing a view, also when Dart listens again")
+  @Test("an engine whose view is gone leaves the event to one whose view is there")
+  func aClosedViewGivesWay() {
+    let center = NotificationCenter()
+    let tracker = makeTracker(center: center, state: .background)
+    tracker.start()
+    var headless: [AppLifecycleTracker.Record] = []
+    var first: [AppLifecycleTracker.Record] = []
+    var second: [AppLifecycleTracker.Record] = []
+    _ = tracker.addListener { headless.append($0) }
+    let (firstId, _) = tracker.addListener { first.append($0) }
+    let (secondId, _) = tracker.addListener { second.append($0) }
+    let firstView = tracker.viewAppeared(for: firstId)
+    let secondView = tracker.viewAppeared(for: secondId)
+
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+    _ = tracker.viewClosed(secondView, for: secondId)
+    center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    // With none there, the one that appeared last sends it.
+    _ = tracker.viewClosed(firstView, for: firstId)
+    center.post(name: UIApplication.willResignActiveNotification, object: nil)
+    // It appears again.
+    _ = tracker.viewAppeared(for: firstId)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+
+    #expect(sends(headless) == [false, false, false, false])
+    #expect(sends(first) == [false, true, false, true])
+    #expect(sends(second) == [true, false, true, false])
+  }
+
+  @Test("the plugin records whether its engine shows a view, also when Dart listens again")
   func pluginReportsTheView() {
     let center = NotificationCenter()
     let tracker = makeTracker(center: center, state: .background)
     tracker.start()
-    _ = tracker.addListener { _ in }
+    let (otherId, _) = tracker.addListener { _ in }
     let plugin = FaroPlugin(appLifecycleTracker: tracker)
     let handler = plugin.appLifecycleStreamHandler
     var received: [AppLifecycleTracker.Record] = []
@@ -846,15 +875,27 @@ struct AppLifecycleTrackerTests {
     _ = handler.onListen(withArguments: nil, eventSink: sink)
     center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
     var results: [Any?] = []
-    plugin.handle(FlutterMethodCall(methodName: "engineShowsView", arguments: nil)) { results.append($0) }
+    func report(_ arguments: Any?) {
+      plugin.handle(FlutterMethodCall(methodName: "engineShowsView", arguments: arguments)) {
+        results.append($0)
+      }
+    }
+    _ = tracker.viewAppeared(for: otherId)
+    report(nil)
+    report(true)
     center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
     // A hot restart.
     _ = handler.onListen(withArguments: nil, eventSink: sink)
     center.post(name: UIApplication.willResignActiveNotification, object: nil)
+    // The view is gone, and the other engine still shows one.
+    report(false)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    _ = handler.onListen(withArguments: nil, eventSink: sink)
+    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
 
-    #expect(results.count == 1)
+    #expect(results.count == 3)
     #expect(results.allSatisfy { $0 == nil })
-    #expect(sends(received) == [false, true, true])
+    #expect(sends(received) == [false, true, true, false, false])
   }
 
   @Test("the plugin passes Dart's report to the tracker")
