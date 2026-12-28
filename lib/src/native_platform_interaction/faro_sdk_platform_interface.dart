@@ -78,6 +78,14 @@ abstract class FaroSdkPlatform extends PlatformInterface {
     );
   }
 
+  Future<Map<String, dynamic>?> claimOutboxLease() {
+    throw UnimplementedError('claimOutboxLease() has not been implemented');
+  }
+
+  Future<void> releaseOutboxLease() {
+    throw UnimplementedError('releaseOutboxLease() has not been implemented');
+  }
+
   Future<Map<String, dynamic>?> getDeviceMetadata() {
     throw UnimplementedError('getDeviceMetadata() has not been implemented');
   }

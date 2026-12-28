@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-23
+
 ### Added
 
 - **Count slow and frozen Flutter frames by screen** on Android and iOS.
@@ -21,10 +23,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Note that duration is now reported in nanoseconds. See the Reference docs for
   details ([#75](https://github.com/grafana/faro-flutter-sdk/issues/75)).
 
+### Changed
+
+- **Batches saved for a previous collector URL or API key now stay on disk
+  until they expire**, by default after three days, instead of being removed at
+  the next start. They are still never sent to the new collector, but are
+  delivered if the app switches back before they expire.
+
 ### Fixed
 
-- **Experimental frame counts** now skip intervals with conflicting screen,
-  session, SDK or platform details instead of sending misleading reports.
+- **Offline storage now works in the UI when a push message started the app.**
+  In 0.20.0, only the first Flutter engine that initialized Faro could save
+  batches. After a background push handler did so, the UI lost its telemetry
+  while offline until the process ended. Now every engine with offline storage
+  on saves its batches. See the Reference docs for details.
 
 - **Tap events now describe the widget the user tapped.** Before, a tap could
   be reported with the `element_description` and `element_type` of a widget on
