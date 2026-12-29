@@ -94,27 +94,6 @@ jobs:
           persist-credentials: false
           path: faro
 
-      # Resolved at runtime because the device names in the runner image change
-      # whenever GitHub updates it. Booted first because a cold simulator takes
-      # minutes to start, and it can do that while the app builds.
-      - name: Select and boot a simulator
-        id: simulator
-        run: |
-          udid=$(xcrun simctl list devices available --json | python3 -c '
-          import json, sys
-          devices = json.load(sys.stdin)["devices"]
-          for runtime in sorted(devices, reverse=True):
-              for device in devices[runtime]:
-                  if "iPhone" in device["name"]:
-                      print(device["udid"])
-                      sys.exit(0)
-          sys.exit("No available iPhone simulator found")
-          ')
-          echo "Using simulator $udid"
-          echo "udid=$udid" >> "$GITHUB_OUTPUT"
-          xcrun simctl boot "$udid" ||
-            echo "::warning::Early boot failed, xcodebuild will boot it"
-
       - name: Set up Flutter
         uses: ./faro/.github/actions/setup-flutter
         with:
@@ -131,6 +110,24 @@ jobs:
       - name: Build example app
         working-directory: faro/example
         run: flutter build ios --debug --simulator
+
+      # Resolved at runtime because the device names in the runner image change
+      # whenever GitHub updates it.
+      - name: Select a simulator
+        id: simulator
+        run: |
+          udid=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          for runtime in sorted(devices, reverse=True):
+              for device in devices[runtime]:
+                  if "iPhone" in device["name"]:
+                      print(device["udid"])
+                      sys.exit(0)
+          sys.exit("No available iPhone simulator found")
+          ')
+          echo "Using simulator $udid"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
 
       - name: Run iOS unit tests
         working-directory: faro/example/ios
