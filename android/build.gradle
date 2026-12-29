@@ -9,6 +9,7 @@ buildscript {
 
     dependencies {
         classpath 'com.android.tools.build:gradle:9.5.3'
+        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.10'
     }
 }
 
@@ -20,6 +21,18 @@ rootProject.allprojects {
 }
 
 apply plugin: 'com.android.library'
+
+// AGP 9 compiles Kotlin itself and rejects the separate Kotlin plugin, unless
+// the host app sets android.builtInKotlin=false. Older versions need the plugin.
+def agpMajorVersion = com.android.Version.ANDROID_GRADLE_PLUGIN_VERSION
+        .tokenize('.').first().toInteger()
+def hasBuiltInKotlin = agpMajorVersion >= 9 &&
+        providers.gradleProperty('android.builtInKotlin').getOrElse('true').toBoolean()
+if (!hasBuiltInKotlin) {
+    // Do not write this as "apply plugin:". Flutter searches build files for that
+    // text and then warns app developers that faro will break future builds.
+    pluginManager.apply('org.jetbrains.kotlin.android')
+}
 
 android {
     compileSdkVersion 36
@@ -38,6 +51,14 @@ android {
     }
 
     namespace 'com.grafana.faro'
+}
+
+kotlin {
+    compilerOptions {
+        // Without this, the target follows the JDK that runs Gradle and can
+        // differ from the Java target above, which fails the build.
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
 }
 
 dependencies {
