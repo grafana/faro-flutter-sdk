@@ -235,6 +235,40 @@ public class FaroPluginTest {
     }
 
     @Test
+    public void detachingFromTheActivityClosesTheUiButKeepsTheRole() {
+        FaroPlugin.EngineRoleTracker tracker = new FaroPlugin.EngineRoleTracker();
+        assertFalse(tracker.isAttachedToActivity());
+
+        tracker.onActivityAttached();
+        int order = tracker.getUiOrder();
+        assertTrue(tracker.isAttachedToActivity());
+
+        tracker.onActivityDetached();
+        assertFalse(tracker.isAttachedToActivity());
+        assertEquals(order, tracker.getUiOrder());
+        assertEquals("main", tracker.getEngineRole());
+
+        tracker.onActivityAttached();
+        assertTrue(tracker.isAttachedToActivity());
+        assertTrue(tracker.getUiOrder() > order);
+    }
+
+    @Test
+    public void onlyLeavingTheActivityForGoodClosesTheUi() throws Exception {
+        FaroPlugin plugin = new FaroPlugin();
+        Field field = FaroPlugin.class.getDeclaredField("engineRoleTracker");
+        field.setAccessible(true);
+        FaroPlugin.EngineRoleTracker tracker = (FaroPlugin.EngineRoleTracker) field.get(plugin);
+        tracker.onActivityAttached();
+
+        plugin.onDetachedFromActivityForConfigChanges();
+        assertTrue(tracker.isAttachedToActivity());
+
+        plugin.onDetachedFromActivity();
+        assertFalse(tracker.isAttachedToActivity());
+    }
+
+    @Test
     public void crashRecoveryRequiresSessionPersistenceOwnership() {
         FaroPlugin unidentifiedEngine = new FaroPlugin();
         FaroPlugin persistenceOwner = new FaroPlugin();

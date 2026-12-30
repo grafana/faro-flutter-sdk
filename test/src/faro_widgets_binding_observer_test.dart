@@ -1,8 +1,6 @@
 import 'package:faro/src/faro.dart';
 import 'package:faro/src/faro_widgets_binding_observer.dart';
 import 'package:faro/src/integrations/native_integration.dart';
-import 'package:faro/src/session/session_activity_kind.dart';
-import 'package:faro/src/session/session_manager.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
@@ -11,23 +9,15 @@ class MockFaro extends Mock implements Faro {}
 
 class MockNativeIntegration extends Mock implements NativeIntegration {}
 
-class MockSessionManager extends Mock implements SessionManager {}
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  setUpAll(() {
-    registerFallbackValue(SessionActivityKind.passive);
-  });
-
   late MockFaro mockFaro;
   late MockNativeIntegration mockNativeIntegration;
-  late MockSessionManager mockSessionManager;
 
   setUp(() {
     mockFaro = MockFaro();
     mockNativeIntegration = MockNativeIntegration();
-    mockSessionManager = MockSessionManager();
     Faro.instance = mockFaro;
 
     when(
@@ -35,9 +25,6 @@ void main() {
     ).thenReturn(null);
     when(() => mockNativeIntegration.setWarmStart()).thenReturn(null);
     when(() => mockNativeIntegration.getWarmStart()).thenAnswer((_) async {});
-    when(
-      () => mockSessionManager.checkSession(activity: any(named: 'activity')),
-    ).thenReturn(null);
   });
 
   group('FaroWidgetsBindingObserver:', () {
@@ -45,7 +32,6 @@ void main() {
       var replays = 0;
       final observer = FaroWidgetsBindingObserver(
         nativeIntegration: mockNativeIntegration,
-        sessionManager: mockSessionManager,
         onAppBackgrounded: () async {},
         onAppForegrounded: () async {
           replays++;
@@ -60,55 +46,34 @@ void main() {
       expect(replays, 1);
     });
 
-    test('emits app_lifecycle_changed events', () {
+    test('sends no lifecycle events', () {
+      // `device.app.lifecycle` and the session return come from the native
+      // lifecycle, see AppLifecycleIntegration.
       final observer = FaroWidgetsBindingObserver(
         nativeIntegration: mockNativeIntegration,
-        sessionManager: mockSessionManager,
         onAppBackgrounded: () async {},
       );
 
-      observer.didChangeAppLifecycleState(AppLifecycleState.paused);
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        observer.didChangeAppLifecycleState(state);
+      }
 
-      verify(
-        () => mockFaro.pushEvent(
-          'app_lifecycle_changed',
-          attributes: {'fromState': '', 'toState': 'paused'},
-        ),
-      ).called(1);
-    });
-
-    test('refreshes activity only after a real background return', () {
-      final observer = FaroWidgetsBindingObserver(
-        nativeIntegration: mockNativeIntegration,
-        sessionManager: mockSessionManager,
-        onAppBackgrounded: () async {},
-      );
-
-      observer.didChangeAppLifecycleState(AppLifecycleState.resumed);
-      observer.didChangeAppLifecycleState(AppLifecycleState.inactive);
-      observer.didChangeAppLifecycleState(AppLifecycleState.resumed);
       verifyNever(
-        () => mockSessionManager.checkSession(activity: any(named: 'activity')),
+        () => mockFaro.pushEvent(any(), attributes: any(named: 'attributes')),
       );
-
-      observer.didChangeAppLifecycleState(AppLifecycleState.paused);
-      verifyNever(
-        () => mockSessionManager.checkSession(activity: any(named: 'activity')),
-      );
-
-      observer.didChangeAppLifecycleState(AppLifecycleState.resumed);
-      verify(
-        () => mockSessionManager.checkSession(
-          activity: SessionActivityKind.meaningful,
-        ),
-      ).called(1);
     });
 
     test('flushes session state when leaving the foreground', () async {
       var flushCount = 0;
       final observer = FaroWidgetsBindingObserver(
         nativeIntegration: mockNativeIntegration,
-        sessionManager: mockSessionManager,
         onAppBackgrounded: () async {
           flushCount++;
         },
@@ -133,7 +98,6 @@ void main() {
     }) async {
       final observer = FaroWidgetsBindingObserver(
         nativeIntegration: mockNativeIntegration,
-        sessionManager: mockSessionManager,
         onAppBackgrounded: () async {},
         reportWarmStart: reportWarmStart,
       );
@@ -217,7 +181,6 @@ void main() {
     ) async {
       final observer = FaroWidgetsBindingObserver(
         nativeIntegration: mockNativeIntegration,
-        sessionManager: mockSessionManager,
         onAppBackgrounded: () async {},
       );
       final callbacks = <String>[];
@@ -236,11 +199,6 @@ void main() {
 
       expect(callbacks, ['between returns', 'warm start']);
       verify(() => mockNativeIntegration.setWarmStart()).called(2);
-      verify(
-        () => mockSessionManager.checkSession(
-          activity: SessionActivityKind.meaningful,
-        ),
-      ).called(2);
     });
 
     testWidgets('reattaching a backgrounded engine still reports its return', (

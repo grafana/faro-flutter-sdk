@@ -62,6 +62,8 @@ public class FaroPlugin implements FlutterPlugin, MethodCallHandler, ActivityAwa
     private @Nullable EventChannel.EventSink deviceStateSink;
     private List<String> deviceStateGroups = Collections.emptyList();
     private DynamicDeviceState.Listener deviceStateListener;
+    private EventChannel appLifecycleChannel;
+    private @Nullable AppLifecycleTracker.Listener appLifecycleListener;
     private Context applicationContext;
     private @Nullable WeakReference<Activity> activity = null;
     private @Nullable ANRTracker anrTracker;
@@ -222,6 +224,53 @@ public class FaroPlugin implements FlutterPlugin, MethodCallHandler, ActivityAwa
                                     }
                                 });
         DynamicDeviceState.addListener(deviceStateListener);
+
+        // FaroStartupProvider normally installed it at process init. This
+        // covers an app that removed the provider.
+        if (applicationContext instanceof Application) {
+            AppLifecycleTracker.install((Application) applicationContext, null, false);
+        }
+        appLifecycleChannel =
+                new EventChannel(flutterPluginBinding.getBinaryMessenger(), "faro/app_lifecycle");
+        appLifecycleChannel.setStreamHandler(
+                new EventChannel.StreamHandler() {
+                    @Override
+                    public void onListen(Object arguments, EventChannel.EventSink events) {
+                        stopAppLifecycleListener();
+                        AppLifecycleTracker tracker = AppLifecycleTracker.getInstance();
+                        if (tracker == null) {
+                            return;
+                        }
+                        AppLifecycleTracker.Listener listener =
+                                new AppLifecycleTracker.Listener() {
+                                    @Override
+                                    public void onState(@NonNull Map<String, Object> record) {
+                                        events.success(record);
+                                    }
+
+                                    @Override
+                                    public int uiOrder() {
+                                        return engineRoleTracker.getUiOrder();
+                                    }
+
+                                    @Override
+                                    public boolean isUiOpen() {
+                                        return engineRoleTracker.isAttachedToActivity();
+                                    }
+                                };
+                        appLifecycleListener = listener;
+                        // The states recorded before Dart listened, starting
+                        // state first, then each change as it happens.
+                        for (Map<String, Object> record : tracker.addListener(listener)) {
+                            events.success(record);
+                        }
+                    }
+
+                    @Override
+                    public void onCancel(Object arguments) {
+                        stopAppLifecycleListener();
+                    }
+                });
         
         // Initialize ExitInfoHelper with application context
         if (this.exitInfoHelper == null && this.applicationContext != null) {
@@ -251,6 +300,9 @@ public class FaroPlugin implements FlutterPlugin, MethodCallHandler, ActivityAwa
             if (activity.get() != null && activity.get().getApplication() != null) {
                 application = activity.get().getApplication();
                 application.registerActivityLifecycleCallbacks(activityLifecycleCallbacks);
+                // These callbacks are registered after the activity may have
+                // started, so the lifecycle tracker reads its state instead.
+                AppLifecycleTracker.install(application, activity.get(), false);
                 
                 // Check if activity is currently resumed (visible to user)
                 isActivityResumed = true;
@@ -358,6 +410,7 @@ public class FaroPlugin implements FlutterPlugin, MethodCallHandler, ActivityAwa
     @Override
     public void onDetachedFromActivity() {
         Log.d(TAG, "detached from Activity");
+        engineRoleTracker.onActivityDetached();
         
         // Stop ANR tracking if running
         if (isAnrTrackerRunning && anrTracker != null) {
@@ -381,6 +434,15 @@ public class FaroPlugin implements FlutterPlugin, MethodCallHandler, ActivityAwa
         
         window = null;
         isActivityResumed = false;
+    }
+
+    private void stopAppLifecycleListener() {
+        AppLifecycleTracker.Listener listener = appLifecycleListener;
+        appLifecycleListener = null;
+        AppLifecycleTracker tracker = AppLifecycleTracker.getInstance();
+        if (listener != null && tracker != null) {
+            tracker.removeListener(listener);
+        }
     }
 
     private static List<String> groupsFrom(@Nullable Object arguments) {
@@ -414,6 +476,11 @@ public class FaroPlugin implements FlutterPlugin, MethodCallHandler, ActivityAwa
         if (deviceStateChannel != null) {
             deviceStateChannel.setStreamHandler(null);
             deviceStateChannel = null;
+        }
+        stopAppLifecycleListener();
+        if (appLifecycleChannel != null) {
+            appLifecycleChannel.setStreamHandler(null);
+            appLifecycleChannel = null;
         }
         deviceStateSink = null;
         DynamicDeviceState.stopListening(this);
@@ -704,14 +771,33 @@ public class FaroPlugin implements FlutterPlugin, MethodCallHandler, ActivityAwa
 
     /** Tracks whether this Flutter engine has ever been attached to an Activity. */
     static final class EngineRoleTracker {
-        private boolean hasAttachedToActivity = false;
+        // Main thread only, like the activity callbacks.
+        private static int lastUiOrder = 0;
+
+        private int uiOrder = 0;
+        private boolean attachedToActivity = false;
 
         void onActivityAttached() {
-            hasAttachedToActivity = true;
+            uiOrder = ++lastUiOrder;
+            attachedToActivity = true;
+        }
+
+        /** Not called for a configuration change, which attaches a new Activity right after. */
+        void onActivityDetached() {
+            attachedToActivity = false;
+        }
+
+        boolean isAttachedToActivity() {
+            return attachedToActivity;
+        }
+
+        /** When this engine last attached, counted in the process, or 0 if never. */
+        int getUiOrder() {
+            return uiOrder;
         }
 
         String getEngineRole() {
-            return hasAttachedToActivity ? "main" : "headless";
+            return uiOrder > 0 ? "main" : "headless";
         }
     }
 

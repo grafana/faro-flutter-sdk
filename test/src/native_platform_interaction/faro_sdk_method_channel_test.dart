@@ -100,4 +100,39 @@ void main() {
       expect(calls.map((call) => call.arguments), [true, false]);
     });
   });
+
+  group('MethodChannelFaroSdk app lifecycle calls', () {
+    final platform = MethodChannelFaroSdk();
+    final calls = <MethodCall>[];
+
+    setUp(() {
+      calls.clear();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(platform.methodChannel, (call) async {
+            calls.add(call);
+            return null;
+          });
+    });
+
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(platform.methodChannel, null);
+    });
+
+    test('sends the timestamp of the background record', () async {
+      await platform.backgroundFlushFinished(timestampMillis: 1765790000000);
+      expect(calls.single.method, 'backgroundFlushFinished');
+      expect(calls.single.arguments, {'timestampMillis': 1765790000000});
+    });
+
+    test('says whether the engine shows a view', () async {
+      await platform.engineShowsView(showsView: true);
+      await platform.engineShowsView(showsView: false);
+      expect(calls.map((call) => call.method), [
+        'engineShowsView',
+        'engineShowsView',
+      ]);
+      expect(calls.map((call) => call.arguments), [true, false]);
+    });
+  });
 }

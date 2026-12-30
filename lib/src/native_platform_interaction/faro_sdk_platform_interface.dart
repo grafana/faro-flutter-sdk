@@ -93,4 +93,14 @@ abstract class FaroSdkPlatform extends PlatformInterface {
   Future<Map<String, dynamic>?> getProbedDeviceState() {
     throw UnimplementedError('getProbedDeviceState() has not been implemented');
   }
+
+  Future<void> backgroundFlushFinished({required int timestampMillis}) {
+    throw UnimplementedError(
+      'backgroundFlushFinished() has not been implemented',
+    );
+  }
+
+  Future<void> engineShowsView({required bool showsView}) {
+    throw UnimplementedError('engineShowsView() has not been implemented');
+  }
 }
