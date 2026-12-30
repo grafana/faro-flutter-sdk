@@ -1166,15 +1166,17 @@ void main() {
       final busy = collector(
         (_) async => http.Response('', 429, headers: {'retry-after': '3600'}),
       );
-      final first = outbox(
-        destination: busy,
-        config: const OfflineStorageConfig(maxAge: Duration(milliseconds: 50)),
-      );
+      final first = outbox(destination: busy);
       await first.send(payload(session: 'ui'));
       await first.replayCachedData();
       expect(requests, hasLength(1));
+      final batch = (await (await first.storeForTesting).pending()).single.file;
       await first.dispose();
-      await Future<void>.delayed(const Duration(milliseconds: 60));
+      // Expire the batch on disk. A short maxAge can expire it before the
+      // first request when the machine is slow.
+      final record =
+          jsonDecode(await batch.readAsString()) as Map<String, dynamic>;
+      await batch.writeAsString(jsonEncode({...record, 'expires': 0}));
 
       final push = outbox(
         destination: busy,
@@ -1182,6 +1184,7 @@ void main() {
         lease: _EngineLease(process),
       );
       await push.replayCachedData();
+      expect(batch.existsSync(), isFalse);
       final ui = outbox(destination: busy, lease: _EngineLease(process));
       expect(await ui.send(payload(session: 'ui-2')), OutboxHandoff.saved);
       await ui.replayCachedData();
