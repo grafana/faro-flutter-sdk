@@ -15,6 +15,9 @@ enum SessionStartTrigger {
 
   /// A rotation explicitly requested by the application.
   explicitReset,
+
+  /// A new session because data collection was turned on.
+  collectionEnabled,
 }
 
 /// Called when a new session becomes active.
@@ -188,6 +191,21 @@ class SessionManager {
     _rotate(_currentTimeProvider(), trigger: SessionStartTrigger.explicitReset);
   }
 
+  /// Starts a new session because data collection was turned on.
+  ///
+  /// The session does not link the current one, which the user had not agreed
+  /// to share. Calls made before [start] or while a rotation is already in
+  /// progress are ignored.
+  void startUnlinkedSession() {
+    if (!_isActive || _isRotating) {
+      return;
+    }
+    _rotate(
+      _currentTimeProvider(),
+      trigger: SessionStartTrigger.collectionEnabled,
+    );
+  }
+
   /// Rotates the session and notifies listeners.
   void _rotate(
     DateTime now, {
@@ -199,7 +217,9 @@ class SessionManager {
       _sessionIdProvider.rotateSessionId();
       _startedAt = now;
       _lastActivityAt = now;
-      _previousSessionId = previousId;
+      _previousSessionId = trigger == SessionStartTrigger.collectionEnabled
+          ? null
+          : previousId;
       _notifySessionStarted(trigger: trigger);
       _notifyStateChanged(SessionStateChangeKind.sessionStarted);
     } finally {

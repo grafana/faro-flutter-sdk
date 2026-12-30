@@ -1,5 +1,6 @@
 import 'package:dartypod/dartypod.dart';
 import 'package:faro/src/core/pod.dart';
+import 'package:faro/src/faro.dart';
 import 'package:faro/src/session/session_activity_kind.dart';
 import 'package:faro/src/session/session_manager.dart';
 import 'package:faro/src/transport/batch_transport.dart';
@@ -33,11 +34,14 @@ class TelemetryRouter {
   ///
   /// [activity] classifies how this item affects the session inactivity
   /// window (see [SessionActivityKind]).
+  ///
+  /// Drops [item] while data collection is disabled.
   void ingest(
     TelemetryItem item, {
     required SessionActivityKind activity,
     bool skipBuffer = false,
   }) {
+    if (!Faro().enableDataCollection) return;
     _sessionManager.checkSession(activity: activity);
 
     // A buffered item reaches the transport only when its action ends, so the

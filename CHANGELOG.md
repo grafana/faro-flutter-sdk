@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Enabling data collection while the app runs now starts a new session** and
+  emits `session_start`. The new session does not link the earlier one, and
+  **nothing from before consent is sent**, including the cold start and
+  recovered crashes. See the Reference docs for details
+  ([#359](https://github.com/grafana/faro-flutter-sdk/issues/359)).
+
+- **Custom transports no longer receive telemetry while data collection is
+  disabled.** Before, only the built-in collector transport respected the
+  setting. Turning collection off also discards telemetry not yet sent
+  ([#359](https://github.com/grafana/faro-flutter-sdk/issues/359)).
+
+### Fixed
+
+- **Opting out before Faro starts now works.** Setting
+  `Faro().enableDataCollection = false` before `runApp` or `init` was ignored,
+  so `session_start` and recovered crashes could be sent without consent
+  ([#359](https://github.com/grafana/faro-flutter-sdk/issues/359)).
+
 ## [0.21.0] - 2026-12-23
 
 ### Added

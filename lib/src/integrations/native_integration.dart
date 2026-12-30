@@ -203,10 +203,13 @@ class NativeIntegration with WidgetsBindingObserver implements Disposable {
   /// the launch as user-visible. Android decides that from the process
   /// importance sampled at startup; iOS cannot tell a background launch apart,
   /// and only reports whether it found a usable anchor.
-  Future<void> getAppStart() async {
+  ///
+  /// [isAllowed] is checked after the native read, because the app can opt out
+  /// of data collection while it is in flight.
+  Future<void> getAppStart({bool Function()? isAllowed}) async {
     try {
       final appStart = await Faro().nativeChannel?.getAppStart();
-      if (appStart == null) {
+      if (appStart == null || isAllowed?.call() == false) {
         return;
       }
       final durationMillis = appStart['appStartDurationMillis'];
