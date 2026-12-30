@@ -53,7 +53,10 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: "zulu"
-          java-version: "17"
+          # The last version is the default.
+          java-version: |
+            25
+            17
 
       - name: Set up Flutter
         uses: ./.github/actions/setup-flutter
@@ -76,6 +79,17 @@ jobs:
       - name: Run Android unit tests
         working-directory: example/android
         run: ./gradlew :faro:testDebugUnitTest
+
+      # Android Studio includes JDK 25.
+      - name: Run Android unit tests on JDK 25
+        working-directory: example/android
+        run: JAVA_HOME="$JAVA_HOME_25_X64" ./gradlew :faro:testDebugUnitTest
+
+      - name: Run Android unit tests with built-in Kotlin
+        working-directory: example/android
+        run: >
+          JAVA_HOME="$JAVA_HOME_25_X64" ./gradlew :faro:testDebugUnitTest
+          -Pandroid.builtInKotlin=true -Pandroid.newDsl=true
 
       - name: Compile Android instrumentation tests
         working-directory: example/android

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The SDK's Android build now supports Kotlin.** You do not need to change
+  your app ([#397](https://github.com/grafana/faro-flutter-sdk/issues/397)).
+
 ## [0.21.0] - 2026-12-23
 
 ### Added

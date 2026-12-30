@@ -90,6 +90,11 @@ Android-specific Java code (in `android/src/main/java/`) has JUnit tests in
 cd example/android && ./gradlew :faro:testDebugUnitTest
 ```
 
+Write new Android files in Kotlin, in `android/src/main/kotlin/` and
+`android/src/test/kotlin/`. Java and Kotlin code can call each other. Host apps
+compile this source with their own Kotlin version, so use only language
+features that Kotlin 2.1 supports.
+
 ### iOS Native Unit Tests
 
 Swift code (in `ios/faro/Sources/faro/`) has
